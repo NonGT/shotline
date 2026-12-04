@@ -81,6 +81,7 @@ const CHATS: &[(&str, bool)] = &[
     ("claude-haiku-5-5", true),
     ("gemini-3-6-flash", true),
     ("deepseek-v4-flash", false),
+    ("deepseek-v4-1-flash-uncensored", true),
     ("qwen3-235b-a22b-instruct-2507", false),
     ("venice-uncensored-1-2", true),
 ];

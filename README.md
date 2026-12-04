@@ -54,6 +54,10 @@ prices through its API, so list the models you want with theirs in USD per milli
 out, e.g. `OPENAI_MODELS=gpt-5.5-mini=0.25/2`. OpenRouter's list has prices already, and a
 server on localhost is free.
 
+`plugins/anthropic` is Claude for the agent, with `ANTHROPIC_API_KEY`. The current models and
+their prices are built in; `ANTHROPIC_MODELS` replaces the list, e.g.
+`ANTHROPIC_MODELS=claude-sonnet-5-5,claude-x=3/15`.
+
 Needs ffmpeg. API keys go in your environment or `~/.config/shotline/.env`, which the app's
 Preferences writes for you.
 

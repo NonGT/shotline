@@ -7,10 +7,10 @@ use shotline_protocol::{Message, Quote, Request, Role, ToolCall};
 use crate::util::picture_url;
 
 /// Long edge of a picture sent to a chat model; they shrink anything bigger anyway.
-const PICTURE_SIDE: u32 = 1536;
+pub const PICTURE_SIDE: u32 = 1536;
 /// What a picture is counted as in a quote, in tokens; about what the big models charge for one
 /// that size.
-const PICTURE_TOKENS: usize = 2000;
+pub const PICTURE_TOKENS: usize = 2000;
 
 /// The messages and tools of a text.chat request. The caller adds the model's limits and
 /// anything of its own.
