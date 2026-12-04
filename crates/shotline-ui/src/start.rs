@@ -408,6 +408,14 @@ impl Shell {
             self.preferences(None);
         }
         if let Screen::Film(app) = &mut self.screen
+            && std::mem::take(&mut app.wants_agent_prefs)
+        {
+            self.preferences(None);
+            if let Some(p) = self.prefs.take() {
+                self.prefs = Some(p.at(crate::prefs::Page::Agent));
+            }
+        }
+        if let Screen::Film(app) = &mut self.screen
             && std::mem::take(&mut app.wants_format)
         {
             self.film_settings(Some(crate::prefs::Page::Format));

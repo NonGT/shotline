@@ -80,6 +80,8 @@ pub(crate) struct Prefs {
     params: Option<(Params, Params)>,
     /// Every film's options from config.toml, as opened and as changed.
     user_params: (Params, Params),
+    /// Every film's agent model, as opened and as changed.
+    assistant: (Option<ModelRef>, Option<ModelRef>),
     /// Some(program) keeps it, None lets PATH decide.
     pins: BTreeMap<String, Option<PathBuf>>,
     /// What a text option holds while it's typed, by (plugin, model, key).
@@ -112,6 +114,8 @@ pub(crate) enum Page {
     Budget,
     /// Each model's safe mode: every film's in Preferences, this film's in Film settings.
     Safety,
+    /// The agent's chat model for every film.
+    Agent,
 }
 
 /// The film's limits, in the order they're shown: (name, what it stops).
@@ -187,6 +191,7 @@ impl Prefs {
             keys: BTreeMap::new(),
             params: film.map(|c| (c.params.clone(), c.params.clone())),
             user_params: Default::default(),
+            assistant: Default::default(),
             pins: BTreeMap::new(),
             typed: HashMap::new(),
             checks: Arc::default(),
@@ -208,6 +213,7 @@ impl Prefs {
         p.daily = (d.clone(), d);
         p.user_currency = user.money.currency;
         p.user_params = (user.params.clone(), user.params);
+        p.assistant = (user.assistant.clone(), user.assistant);
         p.read(host);
         if let Some(i) = plugin.and_then(|n| p.list.iter().position(|x| x.name == n)) {
             p.page = i;
@@ -291,6 +297,7 @@ impl Prefs {
             || !self.pins.is_empty()
             || self.params.as_ref().is_some_and(|(was, now)| was != now)
             || self.user_params.0 != self.user_params.1
+            || self.assistant.0 != self.assistant.1
             || self.models.as_ref().is_some_and(|(was, now)| was != now)
             || self.budget.as_ref().is_some_and(|(was, now)| was != now)
             || self.format_changed()
@@ -321,6 +328,15 @@ impl Prefs {
         if self.daily.0 != self.daily.1 {
             match shotline_core::UserConfig::set_per_day(&self.user_dir, daily) {
                 Ok(()) => self.daily.0 = self.daily.1.clone(),
+                Err(e) => failed = Some(e.to_string()),
+            }
+        }
+        if self.assistant.0 != self.assistant.1 {
+            match shotline_core::UserConfig::set_assistant(
+                &self.user_dir,
+                self.assistant.1.as_ref(),
+            ) {
+                Ok(()) => self.assistant.0 = self.assistant.1.clone(),
                 Err(e) => failed = Some(e.to_string()),
             }
         }
@@ -481,6 +497,7 @@ impl Prefs {
                                 Page::Budget => self.budget_page(ui),
                                 Page::Limits => self.limits_page(ui),
                                 Page::Safety => self.safety_page(ui),
+                                Page::Agent => self.agent_page(ui),
                                 Page::Plugin if self.list.is_empty() => {
                                     hint(ui, "No plugins found.")
                                 }
@@ -635,6 +652,9 @@ impl Prefs {
             }
             if side_item(ui, self.on == Page::Safety, "Safe mode").clicked() {
                 self.on = Page::Safety;
+            }
+            if side_item(ui, self.on == Page::Agent, "Agent").clicked() {
+                self.on = Page::Agent;
             }
         });
         out
@@ -827,6 +847,65 @@ impl Prefs {
                 cur,
             );
         });
+    }
+
+    /// The agent's chat model for every film.
+    fn agent_page(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icon::SPARKLE)
+                    .font(theme::icon(20.0))
+                    .color(theme::GRAPHITE),
+            );
+            ui.label(
+                RichText::new("Agent")
+                    .font(theme::section())
+                    .color(theme::PAPER),
+            );
+        });
+        ui.add_space(8.0);
+        let list = &self.list;
+        let pick = &mut self.assistant.1;
+        group(
+            ui,
+            "Chat model",
+            "Every film's, saved in config.toml in your shotline folder; a film can pick its own \
+             under Film settings, Default Models. Only models that can call tools are listed. \
+             Its rounds of chat are paid as they go, usually a fraction of a cent each, and go \
+             in the film's ledger.",
+            |ui| task_row(ui, list, Task::Assistant, pick),
+        );
+        let keyless: Vec<&str> = self
+            .list
+            .iter()
+            .filter(|p| {
+                !p.missing.is_empty()
+                    && p.description.as_ref().is_ok_and(|d| {
+                        d.models
+                            .iter()
+                            .any(|m| m.op == shotline_core::protocol::Op::TextChat)
+                    })
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+        if !keyless.is_empty() {
+            hint(
+                ui,
+                &format!(
+                    "{} needs a key first, on its page under Plugins.",
+                    keyless.join(", ")
+                ),
+            );
+        }
+        group(
+            ui,
+            "What it does",
+            "It works with the same tools as `shotline mcp`: reads and changes the story, \
+             elements, shots and the cut. Anything that costs more than its own chat (pictures, \
+             takes, recorded lines) only gets priced, and waits in the panel for you to click \
+             Spend. Each ask is one step to undo.",
+            |_| {},
+        );
     }
 
     /// A switch for each model's safe mode, plugin by plugin.
@@ -1480,6 +1559,7 @@ fn task_none(t: Task) -> String {
     match t {
         Task::Translate => "same as drafting".into(),
         Task::Voice => "none, each voice names its own".into(),
+        Task::Assistant => "as in Preferences, Agent".into(),
         Task::LipSync => format!(
             "built in: {} · {}",
             shotline_core::LIPSYNC.0,

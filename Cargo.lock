@@ -4613,6 +4613,7 @@ dependencies = [
  "serde_json",
  "shotline-core",
  "shotline-media",
+ "shotline-tools",
  "tempfile",
  "toml",
 ]

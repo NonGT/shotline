@@ -311,6 +311,20 @@ static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// The same for a picture made again.
 static HOLD_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What the agent's last message was, round by round, and the takes spent from its cards.
+static AGENT_SAW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+static SPENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+fn chat_model() -> ModelInfo {
+    ModelInfo {
+        id: "glm-chat".into(),
+        op: Op::TextChat,
+        tools: true,
+        price: Some("per token".into()),
+        ..ModelInfo::default()
+    }
+}
+
 /// What TestHost was asked to pin.
 static PINNED: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(vec![]);
 
@@ -376,7 +390,7 @@ impl Host for TestHost {
                     name: "venice".into(),
                     runs: venice.0,
                     skipped: venice.1,
-                    description: Ok(d("venice", vec![haiku])),
+                    description: Ok(d("venice", vec![haiku, chat_model()])),
                     missing: vec![],
                 },
                 PluginInfo {
@@ -778,6 +792,74 @@ impl Host for TestHost {
         let out = film.join(".shotline").join("dress.png");
         image::RgbImage::new(8, 8).save(&out)?;
         Ok(out)
+    }
+
+    /// Adds a chapter or prices a take when asked to, then says it's done.
+    fn chat(
+        &self,
+        _film: &Path,
+        plugin: &str,
+        model: &str,
+        messages: &[shotline_core::protocol::Message],
+        _tools: &[shotline_core::protocol::Tool],
+    ) -> anyhow::Result<(shotline_core::protocol::Message, String)> {
+        use shotline_core::protocol::{Message, Role, ToolCall};
+        assert_eq!((plugin, model), ("venice", "glm-chat"));
+        AGENT_SAW
+            .lock()
+            .unwrap()
+            .push(messages.last().unwrap().content.clone());
+        let last = messages.last().unwrap();
+        let reply = if last.role == Role::Tool {
+            Message::new(
+                Role::Assistant,
+                "Done: chapter Two is in, and a take is priced.",
+            )
+        } else if last.content.contains("add a chapter") {
+            let call = |id: &str, name: &str, args| ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: args,
+            };
+            Message {
+                tool_calls: vec![
+                    call("a", "chapter_add", serde_json::json!({"title": "Two"})),
+                    call(
+                        "b",
+                        "take",
+                        serde_json::json!({"shot": "01-010", "confirm": true}),
+                    ),
+                ],
+                ..Message::new(Role::Assistant, "")
+            }
+        } else {
+            Message::new(Role::Assistant, "Hello.")
+        };
+        Ok((reply, "0.001 USD".into()))
+    }
+
+    fn tool(
+        &self,
+        film: &Path,
+        args: &[String],
+        spend: Option<bool>,
+    ) -> anyhow::Result<(bool, String)> {
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(match (a.as_slice(), spend) {
+            (["chapter", "add", t], None) => {
+                let c = Project::open(film)?.add_chapter(t)?;
+                (true, format!("chapter {} {}", c.number, c.title))
+            }
+            (["take", shot], Some(false)) => (
+                true,
+                format!("{shot} · fake · 4s\nspend 0.40 USD on {shot}? [y/N] nothing spent"),
+            ),
+            (["take", shot], Some(true)) => {
+                SPENT.lock().unwrap().push(shot.to_string());
+                (true, format!("took {shot} #1"))
+            }
+            _ => (false, format!("not in the script: {args:?}")),
+        })
     }
 
     fn make_anchor(&self, film: &Path, ask: &AnchorAsk, at: &str) -> anyhow::Result<PathBuf> {
@@ -7421,4 +7503,137 @@ fn safe_mode_look() {
     wait(&mut h, 0.3);
     h.run_steps(4);
     snap_shell(&mut h, "safe-film-set");
+}
+
+#[test]
+fn the_agent_works_in_its_panel_and_waits_to_spend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = film(tmp.path());
+    let home = tmp.path().join("home");
+    let shell = Shell::new(Some(p.clone()), home.clone(), tmp.path())
+        .with_plugins(vec![], Some(Arc::new(TestHost)))
+        .with_git(None)
+        .testing();
+    let mut h = Harness::builder()
+        .with_max_steps(16)
+        .with_size(egui::vec2(1280.0, 900.0))
+        .build_ui_state(|ui, s: &mut Shell| s.show(ui), shell);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Agent").click();
+    h.run();
+    assert!(h.state().film().unwrap().agent_open());
+
+    // No model yet: the panel sends to Preferences for one.
+    h.get_by_label("Choose a model").click();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Agent").click();
+    h.run();
+    h.get_by_label("venice · glm-chat\nper token").click();
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    assert_eq!(
+        UserConfig::load(&home).unwrap().assistant,
+        Some(shotline_core::ModelRef::new("venice", "glm-chat"))
+    );
+    h.get_by_label("venice · glm-chat");
+
+    let ask = |h: &mut Harness<Shell>, text: &str| {
+        let input = h.get_by_role_and_label(Role::TextInput, "Ask the agent");
+        input.focus();
+        input.type_text(text);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Send").click();
+        h.run();
+        assert!(wait_for_shell(h, |h| !h
+            .state()
+            .film()
+            .unwrap()
+            .agent_running()));
+        h.run();
+    };
+    ask(&mut h, "add a chapter and shoot 01-010");
+    let titles = || -> Vec<String> { p.chapters().unwrap().into_iter().map(|c| c.title).collect() };
+    assert_eq!(titles(), ["Into the forest", "Two"]);
+    h.get_by_label("Adding chapter \"Two\"");
+    h.get_by_label("Done: chapter Two is in, and a take is priced.");
+    h.get_by_label("2 rounds of chat · 0.002 USD");
+    h.get_by_label("A take of 01-010");
+    h.get_by_label("spend 0.40 USD on 01-010");
+    assert!(SPENT.lock().unwrap().is_empty(), "only priced");
+
+    // The whole ask is one step back.
+    h.state_mut().command(MenuCommand::Undo);
+    h.run();
+    assert_eq!(titles(), ["Into the forest"]);
+    h.state_mut().command(MenuCommand::Redo);
+    h.run();
+    assert_eq!(titles(), ["Into the forest", "Two"]);
+
+    // Spent from the card, and the agent hears of it with the next ask.
+    h.get_by_role_and_label(Role::Button, "Spend").click();
+    h.run();
+    assert!(wait_for_shell(&mut h, |_| !SPENT
+        .lock()
+        .unwrap()
+        .is_empty()));
+    assert_eq!(*SPENT.lock().unwrap(), ["01-010"]);
+    h.run();
+    h.get_by_label("spent");
+    // Clicked straight after Spend, egui takes Send as part of a double click.
+    wait(&mut h, 1.0);
+    ask(&mut h, "hi");
+    let saw = AGENT_SAW.lock().unwrap().last().cloned().unwrap();
+    assert!(saw.contains("went ahead with `take 01-010`"), "{saw}");
+    assert!(saw.ends_with("hi"), "{saw}");
+    h.get_by_label("Hello.");
+
+    // Cmd+J closes it.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::J);
+    h.run();
+    assert!(!h.state().film().unwrap().agent_open());
+}
+
+/// The agent panel after an ask, and its Preferences page, to target/shots/agent*.png.
+#[test]
+#[ignore]
+fn agent_look() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = film(tmp.path());
+    let home = tmp.path().join("home");
+    UserConfig::set_assistant(
+        &home,
+        Some(&shotline_core::ModelRef::new("venice", "glm-chat")),
+    )
+    .unwrap();
+    let shell = Shell::new(Some(p), home, tmp.path())
+        .with_plugins(vec![], Some(Arc::new(TestHost)))
+        .with_git(None)
+        .testing();
+    let mut h = Harness::builder()
+        .with_max_steps(64)
+        .with_size(egui::vec2(1280.0, 900.0))
+        .build_ui_state(|ui, s: &mut Shell| s.show(ui), shell);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Agent").click();
+    wait(&mut h, 0.3);
+    snap_shell(&mut h, "agent-empty");
+    let input = h.get_by_role_and_label(Role::TextInput, "Ask the agent");
+    input.focus();
+    input.type_text("add a chapter and shoot 01-010");
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Send").click();
+    h.run();
+    wait_for_shell(&mut h, |h| !h.state().film().unwrap().agent_running());
+    wait(&mut h, 0.3);
+    snap_shell(&mut h, "agent");
+    h.state_mut().command(MenuCommand::Preferences);
+    h.run();
+    // The page's, not the top bar's.
+    h.get_all_by_role_and_label(Role::Button, "Agent")
+        .last()
+        .unwrap()
+        .click();
+    wait(&mut h, 0.3);
+    snap_shell(&mut h, "agent-prefs");
 }

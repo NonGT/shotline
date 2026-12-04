@@ -854,6 +854,16 @@ in, dimmed, with Put back and Delete; Delete thrown out… deletes all their fil
 saying how much space it frees. Deleting keeps the job.toml, so the ledger still knows what the
 money went on; it can't be undone.
 
+Agent in the top bar (Cmd+J) opens the agent panel on the right: a box to ask in, and the
+conversation, with each tool call as a line in plain words that ticks or fails, and under each
+ask how many rounds of chat it took and what they cost. Something that spends more (a picture, a
+take, a recorded line) comes back as a card with the price, Spend and Not now; Spend runs that
+command, and the agent hears what was spent or turned down with the next ask. One ask is one step
+to undo: the film's text files (and any new pictures or sounds) as they were before it, jobs and
+the ledger left alone. The film is read again as it works, as for any change from outside. Its
+model is Preferences, Agent (every film, in config.toml), or the film's own `[assistant]` from
+Film settings, Default Models. New chat starts over; what was done stays.
+
 The Cost tab is for reading. Under the total it splits money held into jobs still running and
 ones that look stuck (with Release… for those), then shows each plugin's balance (asked each time
 the tab opens, free) next to every limit that's set with how much of it is used. It charts

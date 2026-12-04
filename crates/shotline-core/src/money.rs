@@ -18,6 +18,9 @@ pub struct UserConfig {
     /// Every film's model options, by plugin then model; a film's own win over them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: crate::project::Params,
+    /// The agent's chat model for every film; a film's own `[assistant]` wins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<crate::ModelRef>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -63,6 +66,27 @@ impl UserConfig {
         }
         if b.is_empty() {
             t.remove("budget");
+        }
+        fsx::write_toml(&path, &t)
+    }
+
+    /// Sets the agent's model for every film, or with None takes it out.
+    pub fn set_assistant(user_dir: &Path, to: Option<&crate::ModelRef>) -> Result<()> {
+        let path = user_dir.join("config.toml");
+        let mut t: toml::Table = if path.exists() {
+            fsx::read_toml(&path)?
+        } else {
+            fsx::mkdir(user_dir)?;
+            toml::Table::new()
+        };
+        match to {
+            Some(m) => {
+                let v = toml::Value::try_from(m).map_err(|e| Error::Invalid(e.to_string()))?;
+                t.insert("assistant".into(), v);
+            }
+            None => {
+                t.remove("assistant");
+            }
         }
         fsx::write_toml(&path, &t)
     }
