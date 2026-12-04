@@ -15,6 +15,11 @@
 //! `fake-second`, which has no rate anywhere; the balance drops 0.03 USD a second. `fake/text`
 //! answers with the last line of its prompt, and `fake/tts` with a silent WAV a twentieth of a
 //! second long per character.
+//!
+//! `fake/chat` (text.chat) follows a script in the last message. After a tool's answer it says
+//! `done: ` and the answer's first line. A user message's lines of the form
+//! `call <tool> <json arguments>` become tool calls; anything else is said back as
+//! `you said: <text>`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,9 +28,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use shotline_protocol::{
-    Amount, Balance, Description, ErrorKind, ImportParams, Imported, MediaKind, ModelInfo, Op,
-    Output, Outputs, PROTOCOL_VERSION, PluginError, Quote, Rate, Rates, Request, State, Status,
-    Usage, VoiceInfo, Voices,
+    Amount, Balance, Description, ErrorKind, ImportParams, Imported, MediaKind, Message, ModelInfo,
+    Op, Output, Outputs, PROTOCOL_VERSION, PluginError, Quote, Rate, Rates, Request, Role, State,
+    Status, ToolCall, Usage, VoiceInfo, Voices,
 };
 
 use crate::{Plugin, Result};
@@ -119,6 +124,12 @@ fn models() -> Vec<ModelInfo> {
         ModelInfo {
             id: "fake/text".into(),
             op: Op::TextGenerate,
+            ..ModelInfo::default()
+        },
+        ModelInfo {
+            id: "fake/chat".into(),
+            op: Op::TextChat,
+            tools: true,
             ..ModelInfo::default()
         },
         ModelInfo {
@@ -239,6 +250,12 @@ fn price(req: &Request) -> Quote {
             unit: "USD".into(),
             units: Some(1.0),
             unit_name: Some("image".into()),
+        },
+        "fake/chat" => Quote {
+            amount: 0.002,
+            unit: "USD".into(),
+            units: None,
+            unit_name: None,
         },
         "fake/text" => Quote {
             amount: 0.001,
@@ -387,11 +404,13 @@ impl Plugin for FakePlugin {
             Op::AudioTts | Op::AudioMusic | Op::AudioSfx => ("out.wav", MediaKind::Audio),
             Op::ImageGenerate | Op::ImageEdit => ("out.png", MediaKind::Image),
             Op::TextGenerate => ("out.txt", MediaKind::Data),
+            Op::TextChat => ("reply.json", MediaKind::Data),
             _ => ("out.mp4", MediaKind::Video),
         };
         let prompt = req.prompt.as_deref().unwrap_or("").trim();
         let body = match req.op {
             Op::TextGenerate => format!("{}\n", prompt.lines().last().unwrap_or("")).into_bytes(),
+            Op::TextChat => serde_json::to_vec(&chat(&req.messages)).unwrap_or_default(),
             Op::AudioTts => silence(prompt.chars().count() as f64 / 20.0),
             _ => format!("fake {kind:?} from {job}\n").into_bytes(),
         };
@@ -400,12 +419,16 @@ impl Plugin for FakePlugin {
         std::fs::write(output_dir.join(file), body).map_err(io)?;
         let mut env: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
         env.sort();
+        let data = match req.op {
+            Op::TextChat => serde_json::to_value(chat(&req.messages)).ok(),
+            _ => Some(json!({ "env": env })),
+        };
         Ok(Outputs {
             outputs: vec![Output {
                 file: file.into(),
                 kind,
             }],
-            data: Some(json!({ "env": env })),
+            data,
         })
     }
 
@@ -454,6 +477,39 @@ impl Plugin for FakePlugin {
             Ok(text) => serde_json::from_str(&text)
                 .map_err(|e| PluginError::new(ErrorKind::Other, e.to_string()).into()),
             Err(_) => Ok(Usage::default()),
+        }
+    }
+}
+
+/// `fake/chat`'s answer to a conversation; see the top of this file.
+fn chat(messages: &[Message]) -> Message {
+    let Some(last) = messages.last() else {
+        return Message::new(Role::Assistant, "you said: ");
+    };
+    if last.role == Role::Tool {
+        let first = last.content.lines().next().unwrap_or("");
+        return Message::new(Role::Assistant, format!("done: {first}"));
+    }
+    let calls: Vec<ToolCall> = last
+        .content
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("call "))
+        .enumerate()
+        .map(|(i, rest)| {
+            let (name, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
+            ToolCall {
+                id: format!("call-{}-{}", messages.len(), i + 1),
+                name: name.to_string(),
+                arguments: serde_json::from_str(args).unwrap_or_else(|_| json!({})),
+            }
+        })
+        .collect();
+    if calls.is_empty() {
+        Message::new(Role::Assistant, format!("you said: {}", last.content))
+    } else {
+        Message {
+            tool_calls: calls,
+            ..Message::new(Role::Assistant, "")
         }
     }
 }

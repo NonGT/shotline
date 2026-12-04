@@ -206,3 +206,33 @@ async fn describe_is_cached_until_the_executable_changes() {
     let second = describe_all(vec![found], cache.path()).await;
     assert_eq!(second[0].description.as_ref().unwrap().name, "cached");
 }
+
+#[tokio::test]
+async fn fake_chat_follows_its_script_over_stdio() {
+    use shotline_plugin::protocol::{Message, Role};
+    let p = fake_process(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let ask = async |messages: Vec<Message>| -> Message {
+        let r = Request {
+            op: Op::TextChat,
+            model: "fake/chat".into(),
+            messages,
+            ..Request::default()
+        };
+        let job = p.run(&r, dir.path()).await.unwrap();
+        while !p.poll(&job).await.unwrap().state.is_finished() {}
+        let out = p.fetch(&job, &dir.path().join(&job)).await.unwrap();
+        serde_json::from_value(out.data.unwrap()).unwrap()
+    };
+    let m = ask(vec![Message::new(Role::User, "hello")]).await;
+    assert_eq!(m.content, "you said: hello");
+    let asked = Message::new(Role::User, "call shot_ls {\"chapter\":\"1\"}\ncall story");
+    let m = ask(vec![asked.clone()]).await;
+    assert_eq!(m.tool_calls.len(), 2);
+    assert_eq!(m.tool_calls[0].name, "shot_ls");
+    assert_eq!(m.tool_calls[0].arguments, json!({"chapter": "1"}));
+    assert_eq!(m.tool_calls[1].arguments, json!({}));
+    let id = m.tool_calls[1].id.clone();
+    let m = ask(vec![asked, m, Message::tool(&id, "Rain\nmore")]).await;
+    assert_eq!(m.content, "done: Rain");
+}

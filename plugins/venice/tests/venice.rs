@@ -185,7 +185,7 @@ fn edit_list() -> serde_json::Value {
 fn text_list() -> serde_json::Value {
     let data: Vec<_> = venice::models()
         .iter()
-        .filter(|m| m.op == Op::TextGenerate)
+        .filter(|m| matches!(m.op, Op::TextGenerate | Op::TextChat))
         .map(|m| {
             json!({"id": m.id, "model_spec": {"pricing": {
                 "input": {"usd": 0.1, "diem": 0.1}, "output": {"usd": 0.5, "diem": 0.5}
@@ -210,6 +210,18 @@ async fn mock() -> MockServer {
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{"message": {"role": "assistant", "content": "<think>hmm</think>"}}]
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(body_partial_json(json!({"tools": [{"type": "function"}]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": {"name": "shot_ls", "arguments": "{\"chapter\":\"1\"}"}
+            }]}}],
+            "usage": {"prompt_tokens": 3000, "completion_tokens": 40, "total_tokens": 3040}
         })))
         .mount(&s)
         .await;
@@ -438,6 +450,96 @@ async fn text() {
     );
     r.model = "no-such-text".into();
     assert!(v.quote(&r).await.is_err());
+}
+
+#[test]
+fn chat_body_shape() {
+    use shotline_plugin::protocol::{Message, Role, Tool, ToolCall};
+    let r = Request {
+        op: Op::TextChat,
+        model: "claude-haiku-5-5".into(),
+        messages: vec![
+            Message::new(Role::System, "you direct"),
+            Message::new(Role::User, "list chapter 1"),
+            Message {
+                tool_calls: vec![ToolCall {
+                    id: "call_1".into(),
+                    name: "shot_ls".into(),
+                    arguments: json!({"chapter": "1"}),
+                }],
+                ..Message::new(Role::Assistant, "")
+            },
+            Message::tool("call_1", "01-010 Paka walks"),
+        ],
+        tools: vec![Tool {
+            name: "shot_ls".into(),
+            description: "lists shots".into(),
+            parameters: json!({"type": "object", "properties": {"chapter": {"type": "string"}}}),
+        }],
+        ..Request::default()
+    };
+    let b = venice::chat_body(&r);
+    let m = &b["messages"];
+    assert_eq!(m[0]["role"], "system");
+    assert_eq!(m[2]["content"], serde_json::Value::Null);
+    assert_eq!(
+        m[2]["tool_calls"][0]["function"]["arguments"],
+        r#"{"chapter":"1"}"#
+    );
+    assert_eq!(m[3]["role"], "tool");
+    assert_eq!(m[3]["tool_call_id"], "call_1");
+    assert_eq!(b["tools"][0]["function"]["name"], "shot_ls");
+    assert_eq!(b["tools"][0]["type"], "function");
+}
+
+#[tokio::test]
+async fn chat() {
+    use shotline_plugin::protocol::{Message, Role, Tool};
+    let s = mock().await;
+    let v = Venice::new(Some("k".into()), &s.uri());
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Request {
+        op: Op::TextChat,
+        model: "claude-haiku-5-5".into(),
+        messages: vec![Message::new(Role::User, "list chapter 1")],
+        tools: vec![Tool {
+            name: "shot_ls".into(),
+            description: "lists".into(),
+            parameters: json!({}),
+        }],
+        ..Request::default()
+    };
+    // Everything sent counted a token a character, and the whole answer used.
+    let chars = 14 + 7 + 5 + 2;
+    let q = v.quote(&r).await.unwrap().amount;
+    assert!(
+        (q - (chars as f64 * 0.1 + 4096.0 * 0.5) / 1e6).abs() < 1e-12,
+        "{q}"
+    );
+    let job = v.run(&r, dir.path()).await.unwrap();
+    let cost = v.poll(&job).await.unwrap().cost.unwrap();
+    assert!(
+        (cost.amount - (3000.0 * 0.1 + 40.0 * 0.5) / 1e6).abs() < 1e-12,
+        "{cost:?}"
+    );
+    let out = v.fetch(&job, &dir.path().join("o")).await.unwrap();
+    assert_eq!(out.outputs[0].file, "reply.json");
+    let m: Message = serde_json::from_value(out.data.unwrap()).unwrap();
+    assert_eq!(m.role, Role::Assistant);
+    assert_eq!(m.tool_calls[0].name, "shot_ls");
+    assert_eq!(m.tool_calls[0].arguments, json!({"chapter": "1"}));
+    let saved: Message =
+        serde_json::from_slice(&std::fs::read(dir.path().join("o/reply.json")).unwrap()).unwrap();
+    assert_eq!(saved, m);
+
+    // Without tools it's just an answer.
+    r.tools.clear();
+    let job = v.run(&r, dir.path()).await.unwrap();
+    v.poll(&job).await.unwrap();
+    let out = v.fetch(&job, &dir.path().join("o2")).await.unwrap();
+    let m: Message = serde_json::from_value(out.data.unwrap()).unwrap();
+    assert_eq!(m.content, "@paka walks into the trees at dusk.");
+    assert!(m.tool_calls.is_empty());
 }
 
 #[tokio::test]

@@ -204,7 +204,7 @@ fn output_kind(op: &Op) -> Option<MediaKind> {
             MediaKind::Video
         }
         Op::AudioTts | Op::AudioMusic | Op::AudioSfx => MediaKind::Audio,
-        Op::AudioTranscribe | Op::TextGenerate => MediaKind::Data,
+        Op::AudioTranscribe | Op::TextGenerate | Op::TextChat => MediaKind::Data,
         Op::Custom(_) => return None,
     })
 }
@@ -245,6 +245,12 @@ fn sample_request(m: &ModelInfo, dir: &Path) -> std::io::Result<Request> {
         }
         Op::AudioTranscribe => {
             req.inputs.insert("audio".into(), input("in.wav")?);
+        }
+        Op::TextChat => {
+            req.messages = vec![shotline_protocol::Message::new(
+                shotline_protocol::Role::User,
+                "conformance test",
+            )];
         }
         Op::Custom(_) => {}
     }

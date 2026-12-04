@@ -23,8 +23,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use shotline_plugin::protocol::{
-    Amount, Balance, Description, ErrorKind, MediaKind, ModelInfo, Op, Output, Outputs,
-    PROTOCOL_VERSION, PluginError, Quote, Request, SpokenLine, State, Status,
+    Amount, Balance, Description, ErrorKind, MediaKind, Message, ModelInfo, Op, Output, Outputs,
+    PROTOCOL_VERSION, PluginError, Quote, Request, Role, SpokenLine, State, Status, ToolCall,
 };
 use shotline_plugin::util::{data_url, delivery, picture_url};
 use shotline_plugin::{Error, Plugin, Result};
@@ -72,8 +72,21 @@ const TEXTS: &[&str] = &[
     "qwen3-235b-a22b-instruct-2507",
 ];
 
+/// Chat models for the agent, all able to call tools. Venice has more; any of them with
+/// `supportsFunctionCalling` works when picked by id.
+const CHATS: &[&str] = &[
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "gemini-3-6-flash",
+    "deepseek-v4-flash",
+    "qwen3-235b-a22b-instruct-2507",
+    "venice-uncensored-1-2",
+];
+
 /// Room for the answer. Drafts are a paragraph; the quote assumes all of it gets used.
 const MAX_TOKENS: u64 = 2048;
+/// Room for one chat round's answer, tool calls included.
+const CHAT_MAX_TOKENS: u64 = 4096;
 
 pub fn models() -> Vec<ModelInfo> {
     let mut models = vec![ModelInfo {
@@ -125,6 +138,17 @@ pub fn models() -> Vec<ModelInfo> {
             id: id.to_string(),
             op: Op::TextGenerate,
             price: Some("per token read and written; cents for a draft or a translation".into()),
+            ..ModelInfo::default()
+        });
+    }
+    for id in CHATS {
+        models.push(ModelInfo {
+            id: id.to_string(),
+            op: Op::TextChat,
+            tools: true,
+            price: Some(
+                "per token read and written; each round sends the whole talk so far".into(),
+            ),
             ..ModelInfo::default()
         });
     }
@@ -360,6 +384,26 @@ impl Venice {
         Ok(job)
     }
 
+    async fn chat(&self, req: &Request) -> Result<String> {
+        let r = self.post("/chat/completions", &chat_body(req)).await?;
+        let v = r.json();
+        if r.status >= 300 {
+            return Err(map_error(r.status, &v, &[]).into());
+        }
+        let message = chat_reply(&v)?;
+        let cost = match self.text_rates(&req.model).await {
+            Ok(rates) => text_cost(&v, rates),
+            Err(_) => None,
+        };
+        let job = format!("{CHAT_JOB}{}#{}", req.model, self.next_id());
+        let json = serde_json::to_string(&message).map_err(|e| other(e.to_string()))?;
+        self.done
+            .lock()
+            .unwrap()
+            .insert(job.clone(), Done::Text(json, cost));
+        Ok(job)
+    }
+
     fn next_id(&self) -> u64 {
         let mut next = self.next.lock().unwrap();
         *next += 1;
@@ -404,6 +448,137 @@ impl Venice {
 /// Image and text jobs are done by the time `run` returns; their handles start with these.
 const IMAGE_JOB: &str = "image:";
 const TEXT_JOB: &str = "text:";
+const CHAT_JOB: &str = "chat:";
+
+/// A text.chat request in OpenAI's shape, which Venice takes.
+pub fn chat_body(req: &Request) -> Value {
+    let messages: Vec<Value> = req
+        .messages
+        .iter()
+        .map(|m| {
+            let role = match m.role {
+                Role::System => "system",
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::Tool => "tool",
+            };
+            let mut o = json!({"role": role, "content": m.content});
+            if !m.tool_calls.is_empty() {
+                if m.content.is_empty() {
+                    o["content"] = Value::Null;
+                }
+                o["tool_calls"] = m
+                    .tool_calls
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {"name": c.name, "arguments": c.arguments.to_string()},
+                        })
+                    })
+                    .collect();
+            }
+            if let Some(id) = &m.tool_call_id {
+                o["tool_call_id"] = json!(id);
+            }
+            o
+        })
+        .collect();
+    let mut b = json!({
+        "model": req.model,
+        "messages": messages,
+        "max_tokens": CHAT_MAX_TOKENS,
+        "venice_parameters": {
+            "include_venice_system_prompt": false,
+            "strip_thinking_response": true,
+        },
+    });
+    if !req.tools.is_empty() {
+        b["tools"] = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    },
+                })
+            })
+            .collect();
+    }
+    for (k, v) in &req.params {
+        b[k] = v.clone();
+    }
+    b
+}
+
+/// The model's message from a chat answer, its tool calls' arguments parsed.
+pub fn chat_reply(v: &Value) -> Result<Message> {
+    let m = v
+        .pointer("/choices/0/message")
+        .ok_or_else(|| other(format!("Venice sent no message: {v}")))?;
+    let content = m
+        .get("content")
+        .and_then(Value::as_str)
+        .map(strip_thinking)
+        .unwrap_or_default();
+    let tool_calls = m
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let f = c.get("function")?;
+            let args = f.get("arguments");
+            let arguments = match args {
+                Some(Value::String(t)) if t.trim().is_empty() => json!({}),
+                Some(Value::String(t)) => {
+                    serde_json::from_str(t).unwrap_or_else(|_| Value::String(t.clone()))
+                }
+                Some(a) => a.clone(),
+                None => json!({}),
+            };
+            Some(ToolCall {
+                id: c
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                name: f.get("name")?.as_str()?.to_string(),
+                arguments,
+            })
+        })
+        .collect();
+    Ok(Message {
+        tool_calls,
+        ..Message::new(Role::Assistant, content)
+    })
+}
+
+/// Most a chat round can cost: every character sent a token, tools included, and the whole
+/// answer used.
+pub fn chat_quote(req: &Request, (input, output): (f64, f64)) -> Quote {
+    let mut chars = 0;
+    for m in &req.messages {
+        chars += m.content.chars().count();
+        for c in &m.tool_calls {
+            chars += c.name.len() + c.arguments.to_string().chars().count();
+        }
+    }
+    for t in &req.tools {
+        chars += t.name.len() + t.description.chars().count() + t.parameters.to_string().len();
+    }
+    Quote {
+        amount: (chars as f64 * input + CHAT_MAX_TOKENS as f64 * output) / 1e6,
+        unit: "USD".into(),
+        units: None,
+        unit_name: None,
+    }
+}
 
 pub fn text_body(req: &Request) -> Value {
     let mut b = json!({
@@ -800,6 +975,9 @@ impl Plugin for Venice {
         if req.op == Op::TextGenerate {
             return Ok(text_quote(req, self.text_rates(&req.model).await?));
         }
+        if req.op == Op::TextChat {
+            return Ok(chat_quote(req, self.text_rates(&req.model).await?));
+        }
         if req.op == Op::ImageGenerate {
             return Ok(Quote {
                 amount: self.image_price(req).await?,
@@ -841,6 +1019,9 @@ impl Plugin for Venice {
         if req.op == Op::TextGenerate {
             return self.text(req).await;
         }
+        if req.op == Op::TextChat {
+            return self.chat(req).await;
+        }
         let (b, refs) = body(req)?;
         let r = self.post("/video/queue", &Value::Object(b)).await?;
         let v = r.json();
@@ -865,7 +1046,7 @@ impl Plugin for Venice {
             }
             return Ok(s);
         }
-        if job.starts_with(IMAGE_JOB) || job.starts_with(TEXT_JOB) {
+        if job.starts_with(IMAGE_JOB) || job.starts_with(TEXT_JOB) || job.starts_with(CHAT_JOB) {
             return Err(PluginError::new(ErrorKind::NotFound, format!("{job} is gone")).into());
         }
         let r = self
@@ -963,15 +1144,21 @@ impl Plugin for Venice {
             (format!("out.{ext}"), MediaKind::Image)
         } else if job.starts_with(TEXT_JOB) {
             ("out.txt".to_string(), MediaKind::Data)
+        } else if job.starts_with(CHAT_JOB) {
+            ("reply.json".to_string(), MediaKind::Data)
         } else {
             ("out.mp4".to_string(), MediaKind::Video)
         };
         let io = |e: std::io::Error| other(e.to_string());
         std::fs::create_dir_all(output_dir).map_err(io)?;
+        let data = job
+            .starts_with(CHAT_JOB)
+            .then(|| serde_json::from_slice(&bytes).ok())
+            .flatten();
         std::fs::write(output_dir.join(&file), bytes).map_err(io)?;
         Ok(Outputs {
             outputs: vec![Output { file, kind }],
-            data: None,
+            data,
         })
     }
 

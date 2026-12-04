@@ -129,6 +129,7 @@ audio.music        prompt -> audio
 audio.sfx          prompt -> audio
 audio.transcribe   inputs.audio -> data (text with timings)
 text.generate      prompt -> data (out.txt, the text)
+text.chat          messages + tools -> data (reply.json, the model's next message)
 x.<name>           anything else
 ```
 
@@ -380,6 +381,30 @@ plugin's job, in whatever way its model follows: fal's h3 takes audio only as a 
 needs the words or it makes up its own; Venice's plays the mix and needs to know whose lips move
 when. `util::delivery` splits the tags from the words.
 `params` comes straight from the user's shot or command line; validate it.
+
+text.chat is one round of a conversation, for the agent in the app. It sends the whole talk so
+far and the tools the model may call:
+
+```json
+{
+  "op": "text.chat",
+  "model": "claude-haiku-5-5",
+  "messages": [
+    {"role": "system", "content": "You help make a film ..."},
+    {"role": "user", "content": "list the shots in chapter 1"},
+    {"role": "assistant", "content": "", "tool_calls": [
+      {"id": "call_1", "name": "shot_ls", "arguments": {"chapter": "1"}}]},
+    {"role": "tool", "tool_call_id": "call_1", "content": "01-010 Paka walks in"}
+  ],
+  "tools": [{"name": "shot_ls", "description": "...", "parameters": {"type": "object"}}]
+}
+```
+
+The answer is the model's next message in the same shape, written to `reply.json` and sent as
+the fetch's `data` too: some text, tool calls, or both, with `arguments` an object. Mark models
+that can call tools with `"tools": true` in `describe`. Quote the most a round can cost, since
+the answer's length isn't known, and report what it did cost in `poll`. Turn off anything the
+provider adds to the conversation by itself, like a system prompt of its own.
 
 ## Errors
 
