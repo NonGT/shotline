@@ -9,6 +9,7 @@ repository.workspace = true
 doctest = false
 
 [dependencies]
+shotline-tools = { path = "../shotline-tools" }
 jiff = "0.2.38"
 anyhow = "1.0.104"
 cpal = "0.18.2"

@@ -874,6 +874,27 @@ impl shotline_ui::Host for Plugins {
         )
     }
 
+    fn chat(
+        &self,
+        film: &Path,
+        plugin: &str,
+        model: &str,
+        messages: &[shotline_core::protocol::Message],
+        tools: &[shotline_core::protocol::Tool],
+    ) -> Result<(shotline_core::protocol::Message, String)> {
+        agent::Cli {
+            film: Project::open(film)?,
+            plugin: plugin.into(),
+            model: model.into(),
+            exe: std::env::current_exe()?,
+        }
+        .round(messages, tools)
+    }
+
+    fn tool(&self, film: &Path, args: &[String], spend: Option<bool>) -> Result<(bool, String)> {
+        agent::tool(&std::env::current_exe()?, film, args, spend)
+    }
+
     fn make_anchor(&self, film: &Path, ask: &shotline_ui::AnchorAsk, at: &str) -> Result<PathBuf> {
         let p = Project::open(film)?;
         match image::image(&p, target(ask), &anchor_make(ask, Some(at)))? {

@@ -604,6 +604,42 @@ impl History {
     }
 }
 
+/// The film's own files as they are: the text ones whole, and which others there are. Jobs
+/// (what was made and paid for stays, like the ledger), the cache and git are left out.
+#[derive(Default)]
+pub(crate) struct Snapshot {
+    text: std::collections::HashMap<PathBuf, State>,
+    other: std::collections::HashSet<PathBuf>,
+}
+
+impl Snapshot {
+    pub(crate) fn of(root: &Path) -> Snapshot {
+        fn walk(dir: &Path, top: bool, out: &mut Snapshot) {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let path = e.path();
+                let name = e.file_name();
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_dir() {
+                    let skip = top && (name == "jobs" || name == ".shotline" || name == ".git");
+                    if !skip {
+                        walk(&path, false, out);
+                    }
+                } else if path.extension().is_some_and(|x| x == "toml" || x == "md") {
+                    out.text.insert(path.clone(), State::of(&path));
+                } else {
+                    out.other.insert(path);
+                }
+            }
+        }
+        let mut out = Snapshot::default();
+        walk(root, true, &mut out);
+        out
+    }
+}
+
 /// What's typed into the story and style.
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Texts {
@@ -797,6 +833,49 @@ impl App {
             }
         }
         step.changes.retain(|c| c.before != c.after);
+        if !step.changes.is_empty() {
+            self.history.undo.push(step);
+            self.history.redo.clear();
+        }
+    }
+
+    /// Makes what changed in the film's files since `before` one step to undo, named `name`:
+    /// for work done outside the app's own edits, like an agent run.
+    pub(crate) fn record_outside(&mut self, name: String, before: Snapshot) {
+        let after = Snapshot::of(&self.project.root);
+        let mut text = after.text;
+        let mut step = Step {
+            names: vec![name],
+            changes: vec![],
+        };
+        for (path, was) in before.text {
+            let now = text.remove(&path).unwrap_or(State::Gone);
+            if was != now {
+                step.changes.push(Change {
+                    path,
+                    before: was,
+                    after: now,
+                });
+            }
+        }
+        // What's left is new; pictures and sounds it added go on undo too.
+        let new = text.into_iter().chain(
+            after
+                .other
+                .into_iter()
+                .filter(|p| !before.other.contains(p))
+                .map(|p| {
+                    let s = State::of(&p);
+                    (p, s)
+                }),
+        );
+        for (path, now) in new {
+            step.changes.push(Change {
+                path,
+                before: State::Gone,
+                after: now,
+            });
+        }
         if !step.changes.is_empty() {
             self.history.undo.push(step);
             self.history.redo.clear();
@@ -1371,7 +1450,7 @@ pub(crate) fn task_name(t: Task) -> &'static str {
         Task::Image => "image",
         Task::Video => "video",
         Task::LipSync => "lip sync",
-        Task::Assistant => "assistant",
+        Task::Assistant => "agent",
     }
 }
 

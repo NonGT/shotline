@@ -2,6 +2,7 @@
 //! the cut. It reads and writes the project folder through shotline-core like the CLI does, so
 //! both always agree.
 
+mod agent;
 mod anchor;
 mod assets;
 mod bridge;
@@ -241,6 +242,28 @@ pub trait Host: Send + Sync {
     ) -> anyhow::Result<Vec<shotline_core::ledger::reconcile::Check>>;
     /// Spends, if the price is still `at`, and returns the image, not yet an anchor.
     fn make_anchor(&self, film: &Path, ask: &AnchorAsk, at: &str) -> anyhow::Result<PathBuf>;
+    /// One round of the agent's chat on `plugin`'s `model`, run as a job of the film so it's in
+    /// the ledger. Returns the model's message and what it cost, in a line.
+    fn chat(
+        &self,
+        _film: &Path,
+        _plugin: &str,
+        _model: &str,
+        _messages: &[shotline_core::protocol::Message],
+        _tools: &[shotline_core::protocol::Tool],
+    ) -> anyhow::Result<(shotline_core::protocol::Message, String)> {
+        anyhow::bail!("this shotline can't chat")
+    }
+    /// Runs `shotline <args>` in the film for the agent. With `spend` Some(false) it only says
+    /// the price; Some(true) spends. Returns whether it worked and what it printed.
+    fn tool(
+        &self,
+        _film: &Path,
+        _args: &[String],
+        _spend: Option<bool>,
+    ) -> anyhow::Result<(bool, String)> {
+        anyhow::bail!("this shotline can't run tools")
+    }
     /// Starts making run `id` of `running` in a process that outlives the app; false to have
     /// it made on a thread of the app instead.
     fn start_run(&self, _film: &Path, _id: &str) -> anyhow::Result<bool> {
@@ -503,6 +526,9 @@ pub struct App {
     pub(crate) wants_format: bool,
     /// Settings pressed on the rail; the shell opens Preferences.
     pub(crate) wants_prefs: bool,
+    /// The agent panel asked for Preferences at its page.
+    pub(crate) wants_agent_prefs: bool,
+    agent: agent::Panel,
     /// Keys each plugin needs that aren't set, by plugin, worked out off the UI thread.
     missing_keys: Arc<Mutex<HashMap<String, Vec<String>>>>,
     maker: Option<anchor::Maker>,
@@ -926,6 +952,8 @@ impl App {
             wants_keys: None,
             wants_format: false,
             wants_prefs: false,
+            wants_agent_prefs: false,
+            agent: agent::Panel::default(),
             missing_keys: Arc::default(),
             maker: None,
             runs: vec![],
@@ -1405,6 +1433,39 @@ impl App {
 
     /// At the right of the top bar while anything is on the jobs list or being worked on: a pill
     /// with a ring that turns while something is being made and a count, opening the list.
+    /// Opens and closes the agent panel; Cmd+J too.
+    fn agent_button(&mut self, ui: &mut egui::Ui) {
+        let key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::J);
+        if ui.input_mut(|i| i.consume_shortcut(&key)) {
+            self.agent.open = !self.agent.open;
+        }
+        let cmd = if ui.ctx().os() == egui::os::OperatingSystem::Mac {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        let busy = self.agent.running();
+        let r = kit::ghost_button(ui, icon::SPARKLE, "Agent")
+            .on_hover_text(format!("ask the co-director to do things ({cmd}+J)"));
+        if busy || self.agent.open {
+            let at = r.rect.right_top() + egui::vec2(-4.0, 4.0);
+            let c = if busy { theme::TUNGSTEN } else { theme::STEEL };
+            ui.painter().circle_filled(at, 3.5, c);
+        }
+        if r.clicked() {
+            self.agent.open = !self.agent.open;
+        }
+    }
+
+    /// The agent panel's state, for tests.
+    pub fn agent_open(&self) -> bool {
+        self.agent.open
+    }
+
+    pub fn agent_running(&self) -> bool {
+        self.agent.running()
+    }
+
     fn jobs_button(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy();
         if self.runs.is_empty() && busy.is_empty() {
@@ -2035,6 +2096,7 @@ impl App {
         self.follow_runs(ui.ctx());
         self.follow_take(ui.ctx());
         self.watch_film(ui.ctx());
+        self.follow_agent();
         self.shoot_finished();
         self.said();
         self.follow_cut(ui.ctx());
@@ -2088,6 +2150,7 @@ impl App {
                         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
                             self.read_again();
                         }
+                        self.agent_button(ui);
                         self.jobs_button(ui);
                     });
                 });
@@ -2125,6 +2188,7 @@ impl App {
                     });
                 });
             });
+        self.agent_panel(ui);
         if self.tab != tab
             && !matches!(self.tab, Tab::Shots | Tab::Cut)
             && let Some(d) = &mut self.deck

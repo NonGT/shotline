@@ -39,7 +39,7 @@ impl Hands for Cli {
 }
 
 impl Cli {
-    fn round(&self, messages: &[Message], tools: &[Tool]) -> Result<(Message, String)> {
+    pub fn round(&self, messages: &[Message], tools: &[Tool]) -> Result<(Message, String)> {
         let req = Request {
             op: Op::TextChat,
             model: self.model.clone(),
