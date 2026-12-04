@@ -829,6 +829,13 @@ Past a few tracks the lanes scroll, and an audio lane folds to a strip when its 
 Zoom with a pinch, the - and + buttons or Shift+Z to fit; ticks go down to single frames and the
 playhead snaps to edits (Alt stops it). Esc or a click on empty space lets go of what's picked.
 
+The Assets tab shows every image the film has made in one grid, grouped by what it was made for
+(an element or a shot), newest first, each with its brief and where it's used; a click goes to
+its element or shot. One not in use can be thrown out from there. Show thrown out brings those
+in, dimmed, with Put back and Delete; Delete thrown out… deletes all their files at once after
+saying how much space it frees. Deleting keeps the job.toml, so the ledger still knows what the
+money went on; it can't be undone.
+
 The Cost tab is for reading. Under the total it splits money held into jobs still running and
 ones that look stuck (with Release… for those), then shows each plugin's balance (asked each time
 the tab opens, free) next to every limit that's set with how much of it is used. It charts

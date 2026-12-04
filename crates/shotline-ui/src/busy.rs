@@ -10,6 +10,8 @@ pub(crate) enum Go {
     Shot(ShotRef),
     Bridge(Ulid),
     Cut,
+    Element(String),
+    Assets,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +121,13 @@ impl App {
                 self.open_bridge_of(*id);
             }
             Go::Cut => self.tab = Tab::Cut,
+            Go::Element(h) => {
+                self.tab = Tab::Elements;
+                if self.element.as_ref() != Some(h) {
+                    self.open_element_named(h.clone());
+                }
+            }
+            Go::Assets => self.tab = Tab::Assets,
         }
     }
 }

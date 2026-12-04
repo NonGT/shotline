@@ -309,6 +309,33 @@ impl Project {
     /// Every image made for the film and not thrown out, newest first, so one made again doesn't
     /// lose the one before.
     pub fn made_images(&self) -> Result<Vec<MadeImage>> {
+        self.images_made(false)
+    }
+
+    /// The same, with those thrown out whose files are still there.
+    pub fn made_images_all(&self) -> Result<Vec<MadeImage>> {
+        self.images_made(true)
+    }
+
+    /// Deletes the files a thrown out job made, to get the space back. Its job.toml stays, so the
+    /// ledger still has what it's for. Returns the bytes freed.
+    pub fn delete_outputs(&self, id: Ulid) -> Result<u64> {
+        let job = self.load_job(id)?;
+        if !job.discarded {
+            return invalid(format!("job {id} isn't thrown out"));
+        }
+        let mut freed = 0;
+        for o in &job.outputs {
+            let f = self.job_dir(id).join(o);
+            if let Ok(m) = std::fs::metadata(&f) {
+                fsx::remove(&f)?;
+                freed += m.len();
+            }
+        }
+        Ok(freed)
+    }
+
+    fn images_made(&self, discarded: bool) -> Result<Vec<MadeImage>> {
         // Anchors made before jobs said whose they were are known by matching an anchor's bytes.
         let mut anchors: Vec<(String, PathBuf, u64)> = vec![];
         for el in self.elements()? {
@@ -331,7 +358,7 @@ impl Project {
         for j in self.jobs()? {
             if !matches!(j.op, Op::ImageGenerate | Op::ImageEdit)
                 || j.status != JobStatus::Done
-                || j.discarded
+                || (j.discarded && !discarded)
             {
                 continue;
             }
@@ -617,6 +644,26 @@ mod tests {
             p.take_of_file(&Path::new("/x/renders").join(j.id.to_string()).join("a.mp4"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn thrown_out_images_come_back_or_go_for_good() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::init(&tmp.path().join("film"), Some("Rain")).unwrap();
+        let mut j = p
+            .create_job(Job::new(Op::ImageGenerate, "fake", "fake/image"))
+            .unwrap();
+        j.status = JobStatus::Done;
+        j.outputs = vec!["out.png".into()];
+        p.save_job(&j).unwrap();
+        std::fs::write(p.job_dir(j.id).join("out.png"), b"png!").unwrap();
+        assert!(p.delete_outputs(j.id).is_err(), "only thrown out ones");
+        p.set_discarded(j.id, true).unwrap();
+        assert!(p.made_images().unwrap().is_empty());
+        assert_eq!(p.made_images_all().unwrap().len(), 1);
+        assert_eq!(p.delete_outputs(j.id).unwrap(), 4);
+        assert!(p.made_images_all().unwrap().is_empty());
+        assert!(p.job_dir(j.id).join("job.toml").exists());
     }
 
     #[test]
