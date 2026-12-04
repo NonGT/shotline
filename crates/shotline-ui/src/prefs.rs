@@ -12,7 +12,7 @@ use shotline_core::protocol::ModelInfo;
 use shotline_core::{Format, ModelRef, Task};
 
 use crate::edit::{Action, task_name};
-use crate::{Host, PluginInfo, Runs, hint, short, theme};
+use crate::{Host, PluginInfo, Runs, hint, icon, short, theme};
 
 type Params = BTreeMap<String, BTreeMap<String, toml::Table>>;
 type Models = BTreeMap<Task, Option<ModelRef>>;
@@ -59,6 +59,8 @@ pub(crate) struct Done {
     pub keys_changed: bool,
     /// Which program a plugin runs from changed, so the plugin list is read again.
     pub plugins_changed: bool,
+    /// Every film's model options in config.toml changed.
+    pub user_params_changed: bool,
 }
 
 pub(crate) struct Prefs {
@@ -76,6 +78,8 @@ pub(crate) struct Prefs {
     keys: BTreeMap<String, Vec<Key>>,
     /// The film's options as opened, and as changed; None with no film open.
     params: Option<(Params, Params)>,
+    /// Every film's options from config.toml, as opened and as changed.
+    user_params: (Params, Params),
     /// Some(program) keeps it, None lets PATH decide.
     pins: BTreeMap<String, Option<PathBuf>>,
     /// What a text option holds while it's typed, by (plugin, model, key).
@@ -106,6 +110,8 @@ pub(crate) enum Page {
     Format,
     Options,
     Budget,
+    /// Each model's safe mode: every film's in Preferences, this film's in Film settings.
+    Safety,
 }
 
 /// The film's limits, in the order they're shown: (name, what it stops).
@@ -180,6 +186,7 @@ impl Prefs {
             }),
             keys: BTreeMap::new(),
             params: film.map(|c| (c.params.clone(), c.params.clone())),
+            user_params: Default::default(),
             pins: BTreeMap::new(),
             typed: HashMap::new(),
             checks: Arc::default(),
@@ -200,6 +207,7 @@ impl Prefs {
         let d = amount(user.budget.per_day);
         p.daily = (d.clone(), d);
         p.user_currency = user.money.currency;
+        p.user_params = (user.params.clone(), user.params);
         p.read(host);
         if let Some(i) = plugin.and_then(|n| p.list.iter().position(|x| x.name == n)) {
             p.page = i;
@@ -282,6 +290,7 @@ impl Prefs {
         self.keys.values().flatten().any(|k| k.change().is_some())
             || !self.pins.is_empty()
             || self.params.as_ref().is_some_and(|(was, now)| was != now)
+            || self.user_params.0 != self.user_params.1
             || self.models.as_ref().is_some_and(|(was, now)| was != now)
             || self.budget.as_ref().is_some_and(|(was, now)| was != now)
             || self.format_changed()
@@ -314,6 +323,30 @@ impl Prefs {
                 Ok(()) => self.daily.0 = self.daily.1.clone(),
                 Err(e) => failed = Some(e.to_string()),
             }
+        }
+        if self.user_params.0 != self.user_params.1 {
+            for a in param_changes(&self.user_params.0, &self.user_params.1) {
+                let Action::Param {
+                    plugin,
+                    model,
+                    key,
+                    value,
+                } = a
+                else {
+                    continue;
+                };
+                match shotline_core::UserConfig::set_param(
+                    &self.user_dir,
+                    &plugin,
+                    &model,
+                    &key,
+                    value,
+                ) {
+                    Ok(()) => done.user_params_changed = true,
+                    Err(e) => failed = Some(e.to_string()),
+                }
+            }
+            self.user_params.0 = self.user_params.1.clone();
         }
         for k in self.keys.values().flatten() {
             if let Some(value) = k.change() {
@@ -447,6 +480,7 @@ impl Prefs {
                                 Page::Options => self.options_page(ui),
                                 Page::Budget => self.budget_page(ui),
                                 Page::Limits => self.limits_page(ui),
+                                Page::Safety => self.safety_page(ui),
                                 Page::Plugin if self.list.is_empty() => {
                                     hint(ui, "No plugins found.")
                                 }
@@ -534,6 +568,7 @@ impl Prefs {
                     (Page::Format, "Format"),
                     (Page::Models, "Default Models"),
                     (Page::Options, "Model options"),
+                    (Page::Safety, "Safe mode"),
                     (Page::Budget, "Budget"),
                 ] {
                     if side_item(ui, self.on == page, name).clicked() {
@@ -598,6 +633,9 @@ impl Prefs {
             if side_item(ui, self.on == Page::Limits, "Spending limit").clicked() {
                 self.on = Page::Limits;
             }
+            if side_item(ui, self.on == Page::Safety, "Safe mode").clicked() {
+                self.on = Page::Safety;
+            }
         });
         out
     }
@@ -616,13 +654,7 @@ impl Prefs {
             let with: Vec<&ModelInfo> = d
                 .models
                 .iter()
-                .filter(|m| {
-                    m.params_schema
-                        .as_ref()
-                        .and_then(|s| s.get("properties"))
-                        .and_then(Value::as_object)
-                        .is_some_and(|p| !p.is_empty())
-                })
+                .filter(|m| options(m).next().is_some())
                 .collect();
             if with.is_empty() {
                 continue;
@@ -797,6 +829,61 @@ impl Prefs {
         });
     }
 
+    /// A switch for each model's safe mode, plugin by plugin.
+    fn safety_page(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icon::SHIELD)
+                    .font(theme::icon(20.0))
+                    .color(theme::GRAPHITE),
+            );
+            ui.label(
+                RichText::new("Safe mode")
+                    .font(theme::section())
+                    .color(theme::PAPER),
+            );
+        });
+        ui.add_space(8.0);
+        let film = self.params.is_some();
+        let mut any = false;
+        for p in &self.list {
+            let Ok(d) = &p.description else { continue };
+            let with: Vec<(&ModelInfo, &String, &Value)> = d
+                .models
+                .iter()
+                .filter_map(|m| safety(m).map(|(k, s)| (m, k, s)))
+                .collect();
+            if with.is_empty() {
+                continue;
+            }
+            any = true;
+            let about = if film {
+                "This film's, saved in its shotline.toml. Where it's not set, the film uses \
+                 what Preferences sets for every film."
+            } else {
+                "Every film's, saved in config.toml in your shotline folder. A film can set its \
+                 own in Film settings."
+            };
+            let user = &self.user_params.0;
+            let mine = match &mut self.params {
+                Some((_, now)) => now,
+                None => &mut self.user_params.1,
+            };
+            group(ui, &p.name, about, |ui| {
+                for (i, (m, key, s)) in with.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(6.0);
+                    }
+                    let under = film.then(|| get(user, &p.name, &m.id, key)).flatten();
+                    safety_row(ui, &p.name, m, key, s, mine, under);
+                }
+            });
+        }
+        if !any {
+            hint(ui, "No installed model has a safe mode to turn off.");
+        }
+    }
+
     /// The open plugin's page. Returns a plugin to check the key of.
     fn page(&mut self, ui: &mut egui::Ui) -> Option<String> {
         let p = &self.list[self.page];
@@ -910,12 +997,6 @@ impl Prefs {
 
 /// Each option that differs, as an action taking it to what it is now.
 fn param_changes(was: &Params, now: &Params) -> Vec<Action> {
-    let get = |p: &Params, plugin: &str, model: &str, key: &str| {
-        p.get(plugin)
-            .and_then(|x| x.get(model))
-            .and_then(|t| t.get(key))
-            .cloned()
-    };
     let mut seen = std::collections::BTreeSet::new();
     for p in [was, now] {
         for (plugin, models) in p {
@@ -937,6 +1018,124 @@ fn param_changes(was: &Params, now: &Params) -> Vec<Action> {
             })
         })
         .collect()
+}
+
+fn get(p: &Params, plugin: &str, model: &str, key: &str) -> Option<toml::Value> {
+    p.get(plugin)
+        .and_then(|x| x.get(model))
+        .and_then(|t| t.get(key))
+        .cloned()
+}
+
+fn set(p: &mut Params, plugin: &str, model: &str, key: &str, v: Option<toml::Value>) {
+    let models = p.entry(plugin.to_string()).or_default();
+    let t = models.entry(model.to_string()).or_default();
+    match v {
+        Some(v) => {
+            t.insert(key.to_string(), v);
+        }
+        None => {
+            t.remove(key);
+        }
+    }
+    if t.is_empty() {
+        models.remove(model);
+    }
+    if models.is_empty() {
+        p.remove(plugin);
+    }
+}
+
+/// A model's options, but not its safe mode, which has its own page.
+fn options(m: &ModelInfo) -> impl Iterator<Item = (&String, &Value)> {
+    m.params_schema
+        .as_ref()
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, s)| !is_safety(s))
+}
+
+fn is_safety(s: &Value) -> bool {
+    s.get("x-safety").and_then(Value::as_bool) == Some(true)
+        && s.get("type").and_then(Value::as_str) == Some("boolean")
+}
+
+/// The option a plugin marked as the model's safe mode, if any.
+fn safety(m: &ModelInfo) -> Option<(&String, &Value)> {
+    m.params_schema
+        .as_ref()?
+        .get("properties")?
+        .as_object()?
+        .iter()
+        .find(|(_, s)| is_safety(s))
+}
+
+/// One model's safe mode switch. `under` is every film's, where this is a film's.
+fn safety_row(
+    ui: &mut egui::Ui,
+    plugin: &str,
+    m: &ModelInfo,
+    key: &str,
+    s: &Value,
+    mine: &mut Params,
+    under: Option<toml::Value>,
+) {
+    let set_here = get(mine, plugin, &m.id, key);
+    let default = s.get("default").and_then(Value::as_bool).unwrap_or(true);
+    let (value, from) = match (&set_here, &under) {
+        (Some(v), _) => (v.as_bool().unwrap_or(default), None),
+        (None, Some(v)) => (v.as_bool().unwrap_or(default), Some("as every film")),
+        (None, None) => (default, Some("default")),
+    };
+    let mut put = None;
+    let h = 26.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(RichText::new(&m.id).color(theme::PAPER)).truncate())
+                .on_hover_text(s.get("description").and_then(Value::as_str).unwrap_or(""));
+            ui.label(RichText::new(m.op.to_string()).small().color(theme::DUST));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut on = value;
+                let name = format!("Safe mode for {}", m.id);
+                if crate::kit::switch(ui, &mut on, &name).changed() {
+                    put = Some(Some(on.into()));
+                }
+                ui.add_space(4.0);
+                let (word, c) = if value {
+                    ("On", theme::GO)
+                } else {
+                    ("Off", theme::WARN)
+                };
+                crate::kit::chip(ui, word, c, 40.0);
+                match from {
+                    Some(f) => {
+                        ui.label(RichText::new(f).small().color(theme::DUST));
+                    }
+                    None => {
+                        let back = if under.is_some() {
+                            "Use every film's"
+                        } else {
+                            "Use default"
+                        };
+                        if ui
+                            .small_button(back)
+                            .on_hover_text("stop setting it here")
+                            .clicked()
+                        {
+                            put = Some(None);
+                        }
+                    }
+                }
+            });
+        },
+    );
+    if let Some(v) = put {
+        set(mine, plugin, &m.id, key, v);
+    }
 }
 
 /// What the side list asked for besides a page.
@@ -1119,18 +1318,12 @@ fn model(
         ui.label(RichText::new(&m.id).color(theme::PAPER));
         ui.label(RichText::new(m.op.to_string()).small().color(theme::DUST));
     });
-    let props = m
-        .params_schema
-        .as_ref()
-        .and_then(|s| s.get("properties"))
-        .and_then(Value::as_object)
-        .filter(|p| !p.is_empty());
-    let (Some(props), Some(params)) = (props, params) else {
+    let Some(params) = params else {
         return;
     };
-    for (key, s) in props {
-        let set = params.get(plugin).and_then(|x| x.get(&m.id));
-        let now = set.and_then(|t| t.get(key)).cloned();
+    for (key, s) in options(m) {
+        let saved = params.get(plugin).and_then(|x| x.get(&m.id));
+        let now = saved.and_then(|t| t.get(key)).cloned();
         let title = s.get("title").and_then(Value::as_str).unwrap_or(key);
         let about = s.get("description").and_then(Value::as_str).unwrap_or("");
         let mut put = None;
@@ -1159,22 +1352,7 @@ fn model(
             }
         });
         if let Some(v) = put {
-            let models = params.entry(plugin.to_string()).or_default();
-            let t = models.entry(m.id.clone()).or_default();
-            match v {
-                Some(v) => {
-                    t.insert(key.clone(), v);
-                }
-                None => {
-                    t.remove(key);
-                }
-            }
-            if t.is_empty() {
-                models.remove(&m.id);
-            }
-            if models.is_empty() {
-                params.remove(plugin);
-            }
+            set(params, plugin, &m.id, key, v);
         }
     }
 }

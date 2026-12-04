@@ -848,6 +848,7 @@ impl App {
 impl App {
     /// `user_dir` is where the user's config and cross-film ledger live, normally `user_dir()`.
     pub fn new(project: Project, user_dir: PathBuf) -> App {
+        let project = project.with_user(&user_dir);
         let mut app = App {
             project,
             user_dir,
@@ -1876,9 +1877,18 @@ impl App {
         self.fill_form();
     }
 
+    /// Every film's model options again, after Preferences changed them.
+    pub(crate) fn reread_user(&mut self) {
+        if let Ok(u) = shotline_core::UserConfig::load(&self.user_dir) {
+            self.project.config.defaults = u.params;
+        }
+    }
+
     fn load(&mut self) -> anyhow::Result<()> {
         if let Ok(p) = Project::open(&self.project.root) {
-            self.project = p.with_clock(self.project.clock.clone());
+            self.project = p
+                .with_clock(self.project.clock.clone())
+                .with_user(&self.user_dir);
         }
         let p = &self.project;
         let mut elements = vec![];

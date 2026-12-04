@@ -84,7 +84,8 @@ fn h3_options() -> Value {
         "properties": {
             "enable_safety_checker": {
                 "type": "boolean", "default": true, "title": "Safety checker",
-                "description": "fal's content check on the video"
+                "description": "fal's content check on the video",
+                "x-safety": true
             },
             "prompt_expansion_mode": {
                 "type": "string", "enum": ["disabled", "balanced", "quality"],

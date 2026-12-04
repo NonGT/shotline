@@ -61,8 +61,11 @@ written to that file (mode 600) and checked by asking the plugin for its balance
 typed over. Runs from picks between the first copy on PATH and the others found. Nothing else is
 written until OK, and Cancel or Escape throws the changes away (Escape asks first). Asking for a
 plugin's keys elsewhere, e.g. Keys… under a voice that couldn't be listed, opens Preferences at
-that plugin. Film settings (Film menu) has the open film's Format, Default Models, Model options
-and Budget, saved into shotline.toml on OK as one step that can be undone.
+that plugin. Film settings (Film menu) has the open film's Format, Default Models, Model options,
+Safe mode and Budget, saved into shotline.toml on OK as one step that can be undone. Preferences
+has Safe mode too, for every film: a switch for each model whose plugin marks an option as its
+content filter (`"x-safety": true`), like Venice's image `safe_mode` or fal's
+`enable_safety_checker`. A film's own setting wins; where it has none, it uses every film's.
 
 ## Shots
 
@@ -231,7 +234,8 @@ and protocol version) or as `shotline-plugin-<name>` on PATH. The first one on P
 are listed as not used, and `plugin pin` keeps one in the plugins folder so it wins over PATH.
 
 A model's options (`params_schema`) can be set for the whole film in shotline.toml, under the
-plugin and model. A shot's `[model.params]` or a recipe step's `params` win over them:
+plugin and model, or for every film the same way in the user's config.toml. The film's win over
+every film's, and a shot's `[model.params]` or a recipe step's `params` win over both:
 
 ```toml
 [params.fal."minimax/h3-max/reference-to-video"]

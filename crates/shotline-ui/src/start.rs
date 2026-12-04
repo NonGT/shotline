@@ -468,6 +468,9 @@ impl Shell {
                 app.forget_voices();
                 app.check_keys();
             }
+            if done.user_params_changed {
+                app.reread_user();
+            }
             if !done.film.is_empty() {
                 app.apply(done.film);
             }

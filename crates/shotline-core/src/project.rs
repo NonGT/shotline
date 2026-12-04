@@ -52,7 +52,13 @@ pub struct Config {
     /// A shot's or a recipe step's own params win.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, BTreeMap<String, toml::Table>>,
+    /// Every film's options from the user's config.toml, under the film's; see `with_user`.
+    #[serde(skip)]
+    pub defaults: Params,
 }
+
+/// Options by plugin, then model.
+pub type Params = BTreeMap<String, BTreeMap<String, toml::Table>>;
 
 /// A plugin and one of its models.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,16 +162,15 @@ impl Config {
         }
     }
 
-    /// The film's options for `model`, under `over`, which wins.
+    /// The options for `model`: every film's, then this film's, then `over`, each winning
+    /// over the one before.
     pub fn params_for(&self, plugin: &str, model: &str, over: &toml::Table) -> toml::Table {
-        let mut t = self
-            .params
-            .get(plugin)
-            .and_then(|m| m.get(model))
-            .cloned()
-            .unwrap_or_default();
-        for (k, v) in over {
-            t.insert(k.clone(), v.clone());
+        let of = |p: &Params| p.get(plugin).and_then(|m| m.get(model)).cloned();
+        let mut t = of(&self.defaults).unwrap_or_default();
+        for layer in [of(&self.params).unwrap_or_default(), over.clone()] {
+            for (k, v) in layer {
+                t.insert(k, v);
+            }
         }
         t
     }
@@ -192,6 +197,7 @@ impl Default for Config {
             lipsync: None,
             assistant: None,
             params: BTreeMap::new(),
+            defaults: BTreeMap::new(),
         }
     }
 }
@@ -411,17 +417,29 @@ impl Project {
         if !path.exists() {
             return Err(Error::NotAProject(dir.to_path_buf()));
         }
-        Ok(Project {
+        let p = Project {
             root: dir.to_path_buf(),
             config: fsx::read_toml(&path)?,
             clock: Arc::new(SystemClock),
-        })
+        };
+        Ok(p.with_user(&user_dir()))
     }
 
     /// shotline.toml again, for when something else changed it.
     pub fn reread(&mut self) -> Result<()> {
+        let defaults = std::mem::take(&mut self.config.defaults);
         self.config = fsx::read_toml(&self.root.join(CONFIG_FILE))?;
+        self.config.defaults = defaults;
         Ok(())
+    }
+
+    /// Takes every film's model options from the config.toml in `user_dir`. A config.toml that
+    /// can't be read leaves the film's own.
+    pub fn with_user(mut self, user_dir: &Path) -> Project {
+        if let Ok(u) = crate::UserConfig::load(user_dir) {
+            self.config.defaults = u.params;
+        }
+        self
     }
 
     pub fn format(&self) -> Format {
@@ -505,27 +523,7 @@ impl Project {
     ) -> Result<()> {
         let path = self.root.join(CONFIG_FILE);
         let mut t: toml::Table = fsx::read_toml(&path)?;
-        let all = table(&mut t, "params");
-        let mine = table(all, plugin);
-        let opts = table(mine, model);
-        match value {
-            Some(v) => {
-                opts.insert(key.into(), v);
-            }
-            None => {
-                opts.remove(key);
-            }
-        }
-        // No empty tables left behind.
-        if opts.is_empty() {
-            mine.remove(model);
-        }
-        if mine.is_empty() {
-            all.remove(plugin);
-        }
-        if all.is_empty() {
-            t.remove("params");
-        }
+        put_param(&mut t, plugin, model, key, value);
         fsx::write_toml(&path, &t)?;
         self.reread()
     }
@@ -680,6 +678,37 @@ fn strip_comments(s: &str) -> String {
 }
 
 /// The table under `key`, made if it isn't there or isn't a table.
+/// Sets `[params.<plugin>."<model>"] key` in a config file's table, or with None takes it out,
+/// leaving no empty tables behind.
+pub(crate) fn put_param(
+    t: &mut toml::Table,
+    plugin: &str,
+    model: &str,
+    key: &str,
+    value: Option<toml::Value>,
+) {
+    let all = table(t, "params");
+    let mine = table(all, plugin);
+    let opts = table(mine, model);
+    match value {
+        Some(v) => {
+            opts.insert(key.into(), v);
+        }
+        None => {
+            opts.remove(key);
+        }
+    }
+    if opts.is_empty() {
+        mine.remove(model);
+    }
+    if mine.is_empty() {
+        all.remove(plugin);
+    }
+    if all.is_empty() {
+        t.remove("params");
+    }
+}
+
 fn table<'a>(t: &'a mut toml::Table, key: &str) -> &'a mut toml::Table {
     if !t.get(key).is_some_and(toml::Value::is_table) {
         t.insert(key.into(), toml::Value::Table(toml::Table::new()));
