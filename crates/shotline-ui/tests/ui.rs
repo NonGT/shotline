@@ -3115,13 +3115,15 @@ fn bridges_a_join_in_an_editor() {
         h.query_all_by_label_contains("minimax/h3-max/reference-to-video")
             .count()
     };
+    // The popup's own Close says it's up; the row's line can come in late and count too.
+    let closes = |h: &Harness<App>| h.query_all_by_label("Close").count();
     wait(&mut h, 0.2);
-    let before = saves(&h);
+    let (before, shut) = (saves(&h), closes(&h));
     h.get_by_label("bridge #1 poster").click();
-    assert!(wait_for(&mut h, |h| saves(h) > before));
-    let open = saves(&h);
+    assert!(wait_for(&mut h, |h| closes(h) > shut));
+    assert!(saves(&h) > before);
     h.key_press(egui::Key::Escape);
-    assert!(wait_for(&mut h, |h| saves(h) < open));
+    assert!(wait_for(&mut h, |h| closes(h) == shut));
     h.get_by_label("Bridge 01-010#1 to 01-010#3");
 
     // A second take, not used, comes off the list.
@@ -6444,6 +6446,9 @@ fn own_with_music(tmp: &Path, music: usize) -> Option<(Project, Harness<'static,
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     h.run_steps(4);
     h.get_by_label("Cut").click();
+    // Until ffprobe says how long the takes are, they're drawn at the shots' length and the
+    // joins move once it has.
+    assert!(wait_for(&mut h, |h| h.state().cut_lengths_known()));
     wait(&mut h, 0.3);
     Some((p, h))
 }
