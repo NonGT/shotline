@@ -410,6 +410,10 @@ that can call tools with `"tools": true` in `describe`. Quote the most a round c
 the answer's length isn't known, and report what it did cost in `poll`. Turn off anything the
 provider adds to the conversation by itself, like a system prompt of its own.
 
+A user message can carry `"images": ["/abs/path.png", ...]`, pictures the person attached. Only
+models marked `"images": true` get them; send each with the message's text (`shotline_plugin::chat`
+does this in OpenAI's shape, shrunk to 1536 px) and count them in the quote.
+
 ## Errors
 
 Plugin errors use JSON-RPC error code `1` with the details in `data`:

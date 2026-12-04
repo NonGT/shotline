@@ -4,6 +4,14 @@
 use serde_json::{Value, json};
 use shotline_protocol::{Message, Quote, Request, Role, ToolCall};
 
+use crate::util::picture_url;
+
+/// Long edge of a picture sent to a chat model; they shrink anything bigger anyway.
+const PICTURE_SIDE: u32 = 1536;
+/// What a picture is counted as in a quote, in tokens; about what the big models charge for one
+/// that size.
+const PICTURE_TOKENS: usize = 2000;
+
 /// The messages and tools of a text.chat request. The caller adds the model's limits and
 /// anything of its own.
 pub fn body(req: &Request) -> Value {
@@ -18,6 +26,9 @@ pub fn body(req: &Request) -> Value {
                 Role::Tool => "tool",
             };
             let mut o = json!({"role": role, "content": m.content});
+            if !m.images.is_empty() {
+                o["content"] = with_pictures(m);
+            }
             if !m.tool_calls.is_empty() {
                 if m.content.is_empty() {
                     o["content"] = Value::Null;
@@ -58,6 +69,21 @@ pub fn body(req: &Request) -> Value {
             .collect();
     }
     b
+}
+
+/// A message's text and its pictures as content parts. One that can't be read is said so in
+/// words rather than failing the round.
+fn with_pictures(m: &Message) -> Value {
+    let mut parts = vec![json!({"type": "text", "text": m.content})];
+    for p in &m.images {
+        match picture_url(p, "images", PICTURE_SIDE) {
+            Ok(url) => parts.push(json!({"type": "image_url", "image_url": {"url": url}})),
+            Err(e) => parts.push(
+                json!({"type": "text", "text": format!("(picture left out: {})", e.message)}),
+            ),
+        }
+    }
+    Value::Array(parts)
 }
 
 /// Models that think out loud may still send their thinking along.
@@ -115,7 +141,7 @@ pub fn reply(v: &Value) -> Result<Message, String> {
 pub fn sent_chars(req: &Request) -> usize {
     let mut chars = 0;
     for m in &req.messages {
-        chars += m.content.chars().count();
+        chars += m.content.chars().count() + m.images.len() * PICTURE_TOKENS;
         for c in &m.tool_calls {
             chars += c.name.len() + c.arguments.to_string().chars().count();
         }

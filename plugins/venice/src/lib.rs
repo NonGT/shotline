@@ -75,13 +75,14 @@ const TEXTS: &[&str] = &[
 
 /// Chat models for the agent, all able to call tools. Venice has more; any of them with
 /// `supportsFunctionCalling` works when picked by id.
-const CHATS: &[&str] = &[
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "gemini-3-6-flash",
-    "deepseek-v4-flash",
-    "qwen3-235b-a22b-instruct-2507",
-    "venice-uncensored-1-2",
+/// Chat models for the agent, and whether each can see pictures (`supportsVision` in the list).
+const CHATS: &[(&str, bool)] = &[
+    ("claude-sonnet-5-5", true),
+    ("claude-haiku-5-5", true),
+    ("gemini-3-6-flash", true),
+    ("deepseek-v4-flash", false),
+    ("qwen3-235b-a22b-instruct-2507", false),
+    ("venice-uncensored-1-2", true),
 ];
 
 /// Room for the answer. Drafts are a paragraph; the quote assumes all of it gets used.
@@ -142,11 +143,12 @@ pub fn models() -> Vec<ModelInfo> {
             ..ModelInfo::default()
         });
     }
-    for id in CHATS {
+    for (id, images) in CHATS {
         models.push(ModelInfo {
             id: id.to_string(),
             op: Op::TextChat,
             tools: true,
+            images: *images,
             price: Some(
                 "per token read and written; each round sends the whole talk so far".into(),
             ),

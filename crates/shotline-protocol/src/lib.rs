@@ -162,6 +162,9 @@ pub struct ModelInfo {
     /// text.chat: it can call tools.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tools: bool,
+    /// text.chat: it can see pictures sent in `Message.images`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub images: bool,
     /// JSON Schema for a voice's `settings`, for audio.tts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_schema: Option<serde_json::Value>,
@@ -276,6 +279,9 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Pictures that go with a user message, for models that can see them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PathBuf>,
 }
 
 impl Message {
@@ -285,6 +291,7 @@ impl Message {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: None,
+            images: vec![],
         }
     }
 

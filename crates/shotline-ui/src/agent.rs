@@ -1,17 +1,19 @@
 //! The agent panel: ask the co-director for something and watch it work. Its chat rounds are
-//! paid as they go; anything that spends more waits on a card for a click.
+//! paid as they go; anything that spends more waits on a card for a click. The conversation is
+//! kept in the film's cache, so it carries on after the app closes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eframe::egui::{self, RichText};
+use serde::{Deserialize, Serialize};
 use shotline_core::ModelRef;
-use shotline_core::protocol::{Message, Tool};
+use shotline_core::protocol::{Message, Op, Role, Tool};
 use shotline_tools::Plan;
 use shotline_tools::agent::{Agent, Event, Hands};
 
-use crate::edit::Snapshot;
+use crate::edit::{Action, Snapshot};
 use crate::{App, Host, icon, kit, theme};
 
 /// The log and the conversation are only ever pushed to, so one left by a panic is still fine.
@@ -19,10 +21,21 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Where the conversation is kept, and where attached pictures are copied to.
+const CHAT: &str = ".shotline/cache/chat.json";
+const ATTACHED: &str = ".shotline/cache/attached";
+/// Pictures one ask can carry.
+const MOST_PICTURES: usize = 8;
+const PICTURE_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
 /// One line of the conversation as the panel shows it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Entry {
-    Asked(String),
+    Asked {
+        text: String,
+        #[serde(default)]
+        images: Vec<PathBuf>,
+    },
     Said(String),
     Step {
         about: String,
@@ -44,14 +57,14 @@ pub(crate) enum Entry {
     Stopped(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Step {
     Running,
     Ok,
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Spend {
     Waiting,
     Spending,
@@ -70,6 +83,69 @@ pub(crate) struct Panel {
     run: Option<Run>,
     /// What the person spent from a card since the last ask, told to the agent with the next.
     told: Arc<Mutex<Vec<String>>>,
+    /// Pictures to go with the next ask, where they are now.
+    attached: Vec<PathBuf>,
+    /// The kept conversation has been read in.
+    loaded: bool,
+    /// Something changed that should be kept.
+    changed: Arc<AtomicBool>,
+}
+
+/// The conversation as kept in the film.
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    messages: Vec<Message>,
+    log: Vec<Entry>,
+    #[serde(default)]
+    told: Vec<String>,
+}
+
+/// A kept log as it can be shown: nothing is running any more.
+fn settle(log: &mut [Entry]) {
+    for e in log {
+        match e {
+            Entry::Step { state, .. } if *state == Step::Running => {
+                *state = Step::Failed("the app closed before it finished".into());
+            }
+            Entry::Price { state, .. } if *state == Spend::Spending => {
+                *state = Spend::Failed(
+                    "the app closed while this was spending; see the shot's takes".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn is_picture(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PICTURE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Copies pictures into the film's cache, numbered so none overwrites another. Returns their
+/// paths relative to the film.
+fn copy_in(root: &Path, pictures: &[PathBuf]) -> std::io::Result<Vec<String>> {
+    let dir = root.join(ATTACHED);
+    std::fs::create_dir_all(&dir)?;
+    let mut n = std::fs::read_dir(&dir)?.count();
+    let mut out = vec![];
+    for p in pictures {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().replace(' ', "-"))
+            .unwrap_or_else(|| "picture.png".into());
+        let rel = loop {
+            n += 1;
+            let rel = format!("{ATTACHED}/{n:03}-{name}");
+            if !root.join(&rel).exists() {
+                break rel;
+            }
+        };
+        std::fs::copy(p, root.join(&rel))?;
+        out.push(rel);
+    }
+    Ok(out)
 }
 
 struct Run {
@@ -143,7 +219,7 @@ fn apply(log: &mut Vec<Entry>, e: Event) {
             if let Some(Entry::Rounds { n, cost }) = log
                 .iter_mut()
                 .rev()
-                .take_while(|x| !matches!(x, Entry::Asked(_)))
+                .take_while(|x| !matches!(x, Entry::Asked { .. }))
                 .find(|x| matches!(x, Entry::Rounds { .. }))
             {
                 *n += 1;
@@ -179,7 +255,7 @@ fn apply(log: &mut Vec<Entry>, e: Event) {
     // The rounds line stays last of its ask, under what was done.
     let start = log
         .iter()
-        .rposition(|x| matches!(x, Entry::Asked(_)))
+        .rposition(|x| matches!(x, Entry::Asked { .. }))
         .unwrap_or(0);
     if let Some(i) = log[start..]
         .iter()
@@ -203,35 +279,139 @@ impl App {
             })
     }
 
-    /// Sends what's typed to the agent, on a thread.
+    /// Whether the agent's model can see pictures, as its plugin says.
+    fn agent_sees(&self, m: &ModelRef) -> bool {
+        self.plugins
+            .iter()
+            .filter(|d| d.name == m.plugin)
+            .flat_map(|d| &d.models)
+            .any(|i| i.id == m.model && i.op == Op::TextChat && i.images)
+    }
+
+    /// Reads the kept conversation in, once.
+    fn load_chat(&mut self) {
+        if self.agent.loaded {
+            return;
+        }
+        self.agent.loaded = true;
+        let Ok(text) = std::fs::read_to_string(self.project.root.join(CHAT)) else {
+            return;
+        };
+        let Ok(mut k) = serde_json::from_str::<Kept>(&text) else {
+            return;
+        };
+        settle(&mut k.log);
+        *lock(&self.agent.agent) = Agent::resume(k.messages);
+        *lock(&self.agent.log) = k.log;
+        *lock(&self.agent.told) = k.told;
+    }
+
+    /// Keeps the conversation, when something changed and nothing is running.
+    fn save_chat(&mut self) {
+        if self.agent.run.is_some() || !self.agent.changed.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let file = self.project.root.join(CHAT);
+        let k = Kept {
+            messages: lock(&self.agent.agent).kept().to_vec(),
+            log: lock(&self.agent.log).clone(),
+            told: lock(&self.agent.told).clone(),
+        };
+        let wrote = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&file, serde_json::to_vec(&k).unwrap_or_default()));
+        if let Err(e) = wrote {
+            eprintln!(
+                "can't keep the agent's conversation in {}: {e}",
+                file.display()
+            );
+        }
+    }
+
+    /// Adds a picture to go with the next ask.
+    pub(crate) fn attach(&mut self, p: PathBuf) {
+        if is_picture(&p)
+            && !self.agent.attached.contains(&p)
+            && self.agent.attached.len() < MOST_PICTURES
+        {
+            self.agent.attached.push(p);
+        }
+    }
+
+    /// Sends what's typed, and any pictures, to the agent, on a thread.
     pub(crate) fn ask_agent(&mut self, ctx: &egui::Context) {
+        self.load_chat();
         let text = self.agent.input.trim().to_string();
-        if text.is_empty() || self.agent.run.is_some() {
+        if (text.is_empty() && self.agent.attached.is_empty()) || self.agent.run.is_some() {
             return;
         }
         let (Some(host), Some(model)) = (self.host.clone(), self.agent_model()) else {
             return;
         };
+        let root = self.project.root.clone();
+        let copied = match copy_in(&root, &self.agent.attached) {
+            Ok(c) => c,
+            Err(e) => {
+                lock(&self.agent.log).push(Entry::Stopped(format!(
+                    "couldn't copy the pictures into the film: {e}"
+                )));
+                return;
+            }
+        };
+        self.agent.attached.clear();
         self.flush();
         self.agent.input.clear();
-        lock(&self.agent.log).push(Entry::Asked(text.clone()));
+        let images: Vec<PathBuf> = copied.iter().map(|r| root.join(r)).collect();
+        lock(&self.agent.log).push(Entry::Asked {
+            text: text.clone(),
+            images: images.clone(),
+        });
         let told = std::mem::take(&mut *lock(&self.agent.told));
-        let sent = if told.is_empty() {
+        let mut sent = if told.is_empty() {
             text.clone()
         } else {
             format!("(Since you last heard: {})\n\n{text}", told.join(" "))
         };
+        let sees = self.agent_sees(&model);
+        if !copied.is_empty() {
+            let list: Vec<String> = copied.iter().map(|r| format!("`{r}`")).collect();
+            // A model that can't see them can still work from them: the image model can.
+            let how = if sees {
+                "They're files too: for something made from them, pass these paths in `refs` of \
+                 element_anchor_generate, shot_image or shot_frame, or add one as it is with \
+                 element_anchor or shot_image `file`."
+            } else {
+                "You can't see them, but the image model can: for something made from them, pass \
+                 these paths in `refs` of element_anchor_generate, shot_image or shot_frame, and \
+                 say in the prompt what to take from each. Add one as it is with element_anchor \
+                 or shot_image `file`. Don't ask what's in them unless it matters for the words."
+            };
+            sent.push_str(&format!(
+                "\n\n(Pictures attached: {}. {how})",
+                list.join(", ")
+            ));
+        }
+        let ask = Message {
+            images: if sees { images } else { vec![] },
+            ..Message::new(Role::User, sent.trim())
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
+        let short = if text.is_empty() {
+            "pictures".to_string()
+        } else {
+            text
+        };
         self.agent.run = Some(Run {
-            ask: text,
+            ask: short,
             stop: stop.clone(),
             done: done.clone(),
-            before: Snapshot::of(&self.project.root),
+            before: Snapshot::of(&root),
         });
         let hands = InApp {
             host,
-            film: self.project.root.clone(),
+            film: root,
             model,
         };
         let (agent, log, ctx) = (
@@ -243,7 +423,7 @@ impl App {
             // A panic in a plugin call mustn't leave the panel working for ever.
             let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut a = lock(&agent);
-                a.ask(&hands, &sent, &stop, &mut |e| {
+                a.ask_with(&hands, ask, &stop, &mut |e| {
                     apply(&mut lock(&log), e);
                     ctx.request_repaint();
                 });
@@ -263,14 +443,15 @@ impl App {
             .run
             .as_ref()
             .is_some_and(|r| r.done.load(Ordering::Relaxed));
-        if !finished {
-            return;
+        if finished {
+            let run = self.agent.run.take().unwrap();
+            self.flush();
+            let name = format!("Agent: {}", crate::short(&run.ask, 40));
+            self.record_outside(name, run.before);
+            self.reload();
+            self.agent.changed.store(true, Ordering::Relaxed);
         }
-        let run = self.agent.run.take().unwrap();
-        self.flush();
-        let name = format!("Agent: {}", crate::short(&run.ask, 40));
-        self.record_outside(name, run.before);
-        self.reload();
+        self.save_chat();
     }
 
     pub(crate) fn stop_agent(&mut self) {
@@ -287,6 +468,7 @@ impl App {
         self.agent.agent = Arc::default();
         lock(&self.agent.log).clear();
         lock(&self.agent.told).clear();
+        let _ = std::fs::remove_file(self.project.root.join(CHAT));
     }
 
     /// Spends what card `i` waits on, on a thread.
@@ -303,12 +485,14 @@ impl App {
             plan.clone()
         };
         let Plan::Run { args, .. } = plan else { return };
-        let (log, told, film, ctx) = (
+        let (log, told, film, ctx, changed) = (
             self.agent.log.clone(),
             self.agent.told.clone(),
             self.project.root.clone(),
             ctx.clone(),
+            self.agent.changed.clone(),
         );
+        self.agent.changed.store(true, Ordering::Relaxed);
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 host.tool(&film, &args, Some(true))
@@ -330,6 +514,7 @@ impl App {
             if let Some(Entry::Price { state: s, .. }) = lock(&log).get_mut(i) {
                 *s = state;
             }
+            changed.store(true, Ordering::Relaxed);
             ctx.request_repaint();
         });
     }
@@ -340,6 +525,7 @@ impl App {
         {
             *state = Spend::Passed;
             lock(&self.agent.told).push(format!("the user said no to \"{about}\" for now."));
+            self.agent.changed.store(true, Ordering::Relaxed);
         }
     }
 
@@ -348,6 +534,7 @@ impl App {
         if !self.agent.open {
             return;
         }
+        self.load_chat();
         let model = self.agent_model();
         egui::Panel::right("agent")
             .resizable(true)
@@ -360,6 +547,8 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14, 12)),
             )
             .show(ui, |ui| {
+                let hovering = self.take_drops(ui);
+                let whole = ui.max_rect();
                 self.agent_header(ui, model.as_ref());
                 ui.add_space(8.0);
                 let Some(_) = model else {
@@ -373,13 +562,19 @@ impl App {
                     });
                     return;
                 };
-                let input_h = 96.0;
-                let h = (ui.available_height() - input_h).max(80.0);
+                // The box to ask in sits at the bottom and grows up with what's attached.
+                egui::Panel::bottom("agent input")
+                    .frame(egui::Frame::NONE)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .show(ui, |ui| {
+                        ui.add_space(8.0);
+                        // Its own id, so the buttons keep theirs however the talk above changes.
+                        ui.push_id("agent input", |ui| self.agent_input(ui));
+                    });
                 let mut act = None;
                 egui::ScrollArea::vertical()
                     .id_salt("agent log")
-                    .max_height(h)
-                    .min_scrolled_height(h)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -390,9 +585,10 @@ impl App {
                     Some(Card::Pass(i)) => self.pass_card(i),
                     None => {}
                 }
-                ui.add_space(8.0);
-                // Its own id, so the buttons keep theirs however the conversation above changes.
-                ui.push_id("agent input", |ui| self.agent_input(ui));
+                if hovering {
+                    // The panel's margins too.
+                    drop_here(ui, whole.expand2(egui::vec2(14.0, 12.0)));
+                }
             });
     }
 
@@ -423,20 +619,90 @@ impl App {
             });
         });
         if let Some(m) = model {
-            let r = ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{} · {}", m.plugin, m.model))
+            self.model_pick(ui, m);
+        }
+    }
+
+    /// The model it talks with, changeable as it goes. A pick is the film's own, as in Film
+    /// settings, so it stays; one step to undo.
+    fn model_pick(&mut self, ui: &mut egui::Ui, now: &ModelRef) {
+        let models: Vec<(ModelRef, bool)> = self
+            .plugins
+            .iter()
+            .flat_map(|d| {
+                d.models
+                    .iter()
+                    .filter(|m| m.op == Op::TextChat && m.tools)
+                    .map(|m| (ModelRef::new(&d.name, &m.id), m.images))
+            })
+            .collect();
+        let own = self
+            .project
+            .config
+            .model_set(shotline_core::Task::Assistant);
+        let every = shotline_core::UserConfig::load(&self.user_dir)
+            .ok()
+            .and_then(|u| u.assistant);
+        let named = |m: &ModelRef| format!("{} · {}", m.plugin, m.model);
+        let mut to: Option<Option<ModelRef>> = None;
+        ui.add_enabled_ui(!self.agent.running(), |ui| {
+            let r = egui::ComboBox::from_id_salt("agent model")
+                .selected_text(RichText::new(named(now)).small().color(theme::DUST))
+                .width(220.0)
+                .height(360.0)
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(300.0);
+                    for (m, sees) in &models {
+                        let mut job = egui::text::LayoutJob::default();
+                        let style = ui.style();
+                        RichText::new(named(m)).color(theme::PAPER).append_to(
+                            &mut job,
+                            style,
+                            egui::FontSelection::Default,
+                            egui::Align::Min,
+                        );
+                        RichText::new(if *sees {
+                            "\nsees pictures"
+                        } else {
+                            "\ncan't see pictures"
+                        })
                         .small()
-                        .color(theme::DUST),
-                )
-                .sense(egui::Sense::click()),
-            );
-            if r.on_hover_text("change it in Preferences, Agent")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.wants_agent_prefs = true;
-            }
+                        .color(theme::DUST)
+                        .append_to(
+                            &mut job,
+                            style,
+                            egui::FontSelection::Default,
+                            egui::Align::Min,
+                        );
+                        if ui.selectable_label(m == now, job).clicked() && m != now {
+                            to = Some(Some(m.clone()));
+                        }
+                    }
+                    if let (Some(_), Some(e)) = (&own, &every) {
+                        ui.separator();
+                        if ui
+                            .selectable_label(false, format!("Every film's: {}", named(e)))
+                            .clicked()
+                        {
+                            to = Some(None);
+                        }
+                    }
+                    ui.separator();
+                    if ui.selectable_label(false, "Every film's model…").clicked() {
+                        self.wants_agent_prefs = true;
+                    }
+                });
+            r.response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Agent model")
+            });
+            r.response.on_hover_text(if own.is_some() {
+                "this film's; it goes on with the talk as it is"
+            } else {
+                "every film's, from Preferences; a pick here is this film's own"
+            });
+        });
+        if let Some(to) = to {
+            self.apply(vec![Action::Model(shotline_core::Task::Assistant, to)]);
         }
     }
 
@@ -458,21 +724,33 @@ impl App {
         let t = ui.input(|i| i.time);
         for (i, e) in log.iter().enumerate() {
             match e {
-                Entry::Asked(text) => {
+                Entry::Asked { text, images } => {
                     ui.add_space(6.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        egui::Frame::new()
-                            .fill(theme::RAISED)
-                            .corner_radius(theme::R_ROW)
-                            .inner_margin(egui::Margin::symmetric(10, 7))
-                            .show(ui, |ui| {
-                                ui.set_max_width(ui.available_width() * 0.85);
-                                ui.add(
-                                    egui::Label::new(RichText::new(text).color(theme::PAPER))
-                                        .wrap(),
-                                );
-                            });
-                    });
+                    if !images.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            for p in images.iter().rev() {
+                                let name = p.display().to_string();
+                                self.thumbs
+                                    .tile(ui, p, egui::Vec2::splat(ASKED_TILE), &name);
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if !text.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            egui::Frame::new()
+                                .fill(theme::RAISED)
+                                .corner_radius(theme::R_ROW)
+                                .inner_margin(egui::Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width() * 0.85);
+                                    ui.add(
+                                        egui::Label::new(RichText::new(text).color(theme::PAPER))
+                                            .wrap(),
+                                    );
+                                });
+                        });
+                    }
                     ui.add_space(4.0);
                 }
                 Entry::Said(text) => {
@@ -557,6 +835,7 @@ impl App {
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                self.attached_row(ui);
                 let r = ui.add(
                     egui::TextEdit::multiline(&mut self.agent.input)
                         .hint_text(RichText::new("Ask the co-director…").color(theme::DUST))
@@ -577,8 +856,21 @@ impl App {
                     send = true;
                 }
                 ui.horizontal(|ui| {
+                    let full = self.agent.attached.len() >= MOST_PICTURES;
+                    let pick = ui
+                        .add_enabled_ui(!full, |ui| {
+                            kit::icon_button(ui, icon::IMAGE, "Attach a picture")
+                        })
+                        .inner
+                        .on_hover_text("or drop pictures on the panel");
+                    if pick.clicked()
+                        && let Some(f) = self
+                            .pick_file(rfd::FileDialog::new().add_filter("Pictures", &PICTURE_EXTS))
+                    {
+                        self.attach(f);
+                    }
                     ui.label(
-                        RichText::new("Enter sends · Shift+Enter for a new line")
+                        RichText::new("Shift+Enter for a new line")
                             .small()
                             .color(theme::FAINT),
                     );
@@ -588,7 +880,8 @@ impl App {
                                 self.stop_agent();
                             }
                         } else {
-                            let ready = !self.agent.input.trim().is_empty();
+                            let ready = !self.agent.input.trim().is_empty()
+                                || !self.agent.attached.is_empty();
                             let b = ui.add_enabled_ui(ready, |ui| {
                                 kit::primary_button(ui, Some(icon::UP), "Send")
                             });
@@ -603,6 +896,134 @@ impl App {
             self.ask_agent(ui.ctx());
         }
     }
+}
+
+/// Side of a picture in the conversation, and of one waiting to go.
+const ASKED_TILE: f32 = 72.0;
+const WAITING_TILE: f32 = 52.0;
+
+impl App {
+    /// Pictures dropped on the app while the panel is open go with the next ask. Returns
+    /// whether some are being held over it.
+    fn take_drops(&mut self, ui: &mut egui::Ui) -> bool {
+        let (dropped, hovering) = ui.input(|i| {
+            (
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect::<Vec<_>>(),
+                !i.raw.hovered_files.is_empty(),
+            )
+        });
+        for p in dropped {
+            self.attach(p);
+        }
+        hovering
+    }
+
+    /// The pictures waiting to go, each with a way to take it off.
+    fn attached_row(&mut self, ui: &mut egui::Ui) {
+        if self.agent.attached.is_empty() {
+            return;
+        }
+        let mut gone = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for (i, p) in self.agent.attached.clone().iter().enumerate() {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let tile = ui.scope(|ui| {
+                    self.thumbs.tile(
+                        ui,
+                        p,
+                        egui::Vec2::splat(WAITING_TILE),
+                        &p.display().to_string(),
+                    );
+                });
+                let at = tile.response.rect.right_top();
+                tile.response.on_hover_text(&name);
+                let x = egui::Rect::from_center_size(
+                    at + egui::vec2(-8.0, 8.0),
+                    egui::vec2(16.0, 16.0),
+                );
+                let r = ui.interact(x, ui.scope_id().with(("unattach", i)), egui::Sense::click());
+                r.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Take off {name}"))
+                });
+                let fill = if r.hovered() {
+                    theme::FLAG
+                } else {
+                    theme::RAISED
+                };
+                ui.painter().circle_filled(x.center(), 8.0, fill);
+                kit::glyph(ui.painter(), x.center(), icon::CLOSE, 10.0, theme::PAPER);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    gone = Some(i);
+                }
+            }
+        });
+        if let Some(i) = gone {
+            self.agent.attached.remove(i);
+        }
+        if let Some(m) = self.agent_model().filter(|m| !self.agent_sees(m)) {
+            ui.add_space(2.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    RichText::new(icon::WARNING)
+                        .font(theme::icon(13.0))
+                        .color(theme::TUNGSTEN),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "{} can't see pictures. It gets them as files for the image model to \
+                         work from. To have it look at them, pick one that sees pictures up \
+                         top.",
+                            m.model
+                        ))
+                        .small()
+                        .color(theme::GRAPHITE),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+        ui.add_space(6.0);
+    }
+}
+
+/// Over the whole panel, on top of it: where to let go.
+fn drop_here(ui: &egui::Ui, rect: egui::Rect) {
+    let p = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        ui.scope_id().with("agent drop"),
+    ));
+    p.rect_filled(rect, theme::R_CARD, theme::RACK.gamma_multiply(0.94));
+    p.rect_stroke(
+        rect.shrink(6.0),
+        theme::R_CARD,
+        egui::Stroke::new(1.5, theme::TUNGSTEN_DEEP),
+        egui::StrokeKind::Inside,
+    );
+    kit::glyph(
+        &p,
+        rect.center() - egui::vec2(0.0, 18.0),
+        icon::IMAGE,
+        30.0,
+        theme::TUNGSTEN,
+    );
+    p.text(
+        rect.center() + egui::vec2(0.0, 18.0),
+        egui::Align2::CENTER_CENTER,
+        "Drop pictures for the agent",
+        egui::FontId::proportional(14.0),
+        theme::PAPER,
+    );
 }
 
 pub(crate) enum Card {
@@ -725,14 +1146,18 @@ mod tests {
 
     #[test]
     fn the_rounds_line_stays_under_its_ask() {
-        let mut log = vec![Entry::Asked("hi".into())];
+        let asked = Entry::Asked {
+            text: "hi".into(),
+            images: vec![],
+        };
+        let mut log = vec![asked.clone()];
         apply(&mut log, Event::Cost("0.001 USD".into()));
         apply(&mut log, Event::Said("hello".into()));
         apply(&mut log, Event::Cost("0.001 USD".into()));
         assert_eq!(
             log,
             vec![
-                Entry::Asked("hi".into()),
+                asked,
                 Entry::Said("hello".into()),
                 Entry::Rounds {
                     n: 2,

@@ -18,6 +18,9 @@ pub const IN_APP: &str = "\n\n## In the app\n\nYou're inside the shotline app, w
 
 /// Rounds in one go before it stops and asks to carry on.
 pub const MOST_ROUNDS: usize = 24;
+/// Asks the model is sent each round, with all that came of them; older ones stay in the
+/// conversation but aren't paid for again.
+pub const KEEP_ASKS: usize = 10;
 
 /// What the agent does with the world: its chat rounds and the tools.
 pub trait Hands {
@@ -66,6 +69,47 @@ impl Agent {
         }
     }
 
+    /// Carries on a conversation kept from before, with today's system prompt.
+    pub fn resume(messages: Vec<Message>) -> Agent {
+        let mut a = Agent::new();
+        a.messages
+            .extend(messages.into_iter().filter(|m| m.role != Role::System));
+        a
+    }
+
+    /// Everything but the system prompt, for keeping.
+    pub fn kept(&self) -> &[Message] {
+        let start = usize::from(
+            self.messages
+                .first()
+                .is_some_and(|m| m.role == Role::System),
+        );
+        &self.messages[start..]
+    }
+
+    /// What a round sends: the system prompt and the last KEEP_ASKS asks, starting at an ask so
+    /// no tool answer comes without its call.
+    pub fn window(&self) -> Vec<Message> {
+        let asks: Vec<usize> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.role == Role::User)
+            .map(|(i, _)| i)
+            .collect();
+        let Some(&from) = asks.iter().rev().nth(KEEP_ASKS - 1) else {
+            return self.messages.clone();
+        };
+        let mut out: Vec<Message> = self
+            .messages
+            .iter()
+            .take_while(|m| m.role == Role::System)
+            .cloned()
+            .collect();
+        out.extend_from_slice(&self.messages[from..]);
+        out
+    }
+
     /// The tools as the model sees them: no film opening (the app has one open) and no
     /// `confirm`, since it can't spend.
     pub fn tools() -> Vec<Tool> {
@@ -101,14 +145,25 @@ impl Agent {
         stop: &AtomicBool,
         on: &mut dyn FnMut(Event),
     ) {
-        self.messages.push(Message::new(Role::User, text));
+        self.ask_with(hands, Message::new(Role::User, text), stop, on);
+    }
+
+    /// Like `ask`, with a whole message, e.g. one with pictures.
+    pub fn ask_with(
+        &mut self,
+        hands: &dyn Hands,
+        ask: Message,
+        stop: &AtomicBool,
+        on: &mut dyn FnMut(Event),
+    ) {
+        self.messages.push(ask);
         let tools = Agent::tools();
         for _ in 0..MOST_ROUNDS {
             if stop.load(Ordering::Relaxed) {
                 on(Event::Stopped("stopped".into()));
                 return;
             }
-            let (reply, cost) = match hands.chat(&self.messages, &tools) {
+            let (reply, cost) = match hands.chat(&self.window(), &tools) {
                 Ok(r) => r,
                 Err(e) => {
                     on(Event::Stopped(e));
