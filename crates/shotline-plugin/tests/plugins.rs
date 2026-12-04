@@ -192,7 +192,12 @@ async fn describe_is_cached_until_the_executable_changes() {
         source: Source::Path,
         skipped: vec![],
     };
-    let first = describe_all(vec![found.clone()], cache.path()).await;
+    let first = describe_all(
+        vec![found.clone()],
+        cache.path(),
+        &cache.path().join(".env"),
+    )
+    .await;
     assert_eq!(first[0].description.as_ref().unwrap().name, "fake");
 
     // Doctor the cached answer: if it's used, the name changes.
@@ -203,7 +208,7 @@ async fn describe_is_cached_until_the_executable_changes() {
         text.replace("\"name\":\"fake\"", "\"name\":\"cached\""),
     )
     .unwrap();
-    let second = describe_all(vec![found], cache.path()).await;
+    let second = describe_all(vec![found], cache.path(), &cache.path().join(".env")).await;
     assert_eq!(second[0].description.as_ref().unwrap().name, "cached");
 }
 

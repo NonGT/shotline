@@ -22,9 +22,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
+use shotline_plugin::chat;
 use shotline_plugin::protocol::{
     Amount, Balance, Description, ErrorKind, MediaKind, Message, ModelInfo, Op, Output, Outputs,
-    PROTOCOL_VERSION, PluginError, Quote, Request, Role, SpokenLine, State, Status, ToolCall,
+    PROTOCOL_VERSION, PluginError, Quote, Request, SpokenLine, State, Status,
 };
 use shotline_plugin::util::{data_url, delivery, picture_url};
 use shotline_plugin::{Error, Plugin, Result};
@@ -450,134 +451,28 @@ const IMAGE_JOB: &str = "image:";
 const TEXT_JOB: &str = "text:";
 const CHAT_JOB: &str = "chat:";
 
-/// A text.chat request in OpenAI's shape, which Venice takes.
+/// A text.chat request as Venice takes it: OpenAI's shape, without Venice's own system prompt.
 pub fn chat_body(req: &Request) -> Value {
-    let messages: Vec<Value> = req
-        .messages
-        .iter()
-        .map(|m| {
-            let role = match m.role {
-                Role::System => "system",
-                Role::User => "user",
-                Role::Assistant => "assistant",
-                Role::Tool => "tool",
-            };
-            let mut o = json!({"role": role, "content": m.content});
-            if !m.tool_calls.is_empty() {
-                if m.content.is_empty() {
-                    o["content"] = Value::Null;
-                }
-                o["tool_calls"] = m
-                    .tool_calls
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "id": c.id,
-                            "type": "function",
-                            "function": {"name": c.name, "arguments": c.arguments.to_string()},
-                        })
-                    })
-                    .collect();
-            }
-            if let Some(id) = &m.tool_call_id {
-                o["tool_call_id"] = json!(id);
-            }
-            o
-        })
-        .collect();
-    let mut b = json!({
-        "model": req.model,
-        "messages": messages,
-        "max_tokens": CHAT_MAX_TOKENS,
-        "venice_parameters": {
-            "include_venice_system_prompt": false,
-            "strip_thinking_response": true,
-        },
+    let mut b = chat::body(req);
+    b["max_tokens"] = json!(CHAT_MAX_TOKENS);
+    b["venice_parameters"] = json!({
+        "include_venice_system_prompt": false,
+        "strip_thinking_response": true,
     });
-    if !req.tools.is_empty() {
-        b["tools"] = req
-            .tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    },
-                })
-            })
-            .collect();
-    }
     for (k, v) in &req.params {
         b[k] = v.clone();
     }
     b
 }
 
-/// The model's message from a chat answer, its tool calls' arguments parsed.
 pub fn chat_reply(v: &Value) -> Result<Message> {
-    let m = v
-        .pointer("/choices/0/message")
-        .ok_or_else(|| other(format!("Venice sent no message: {v}")))?;
-    let content = m
-        .get("content")
-        .and_then(Value::as_str)
-        .map(strip_thinking)
-        .unwrap_or_default();
-    let tool_calls = m
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|c| {
-            let f = c.get("function")?;
-            let args = f.get("arguments");
-            let arguments = match args {
-                Some(Value::String(t)) if t.trim().is_empty() => json!({}),
-                Some(Value::String(t)) => {
-                    serde_json::from_str(t).unwrap_or_else(|_| Value::String(t.clone()))
-                }
-                Some(a) => a.clone(),
-                None => json!({}),
-            };
-            Some(ToolCall {
-                id: c
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                name: f.get("name")?.as_str()?.to_string(),
-                arguments,
-            })
-        })
-        .collect();
-    Ok(Message {
-        tool_calls,
-        ..Message::new(Role::Assistant, content)
-    })
+    chat::reply(v).map_err(|e| other(format!("Venice: {e}")))
 }
 
 /// Most a chat round can cost: every character sent a token, tools included, and the whole
 /// answer used.
-pub fn chat_quote(req: &Request, (input, output): (f64, f64)) -> Quote {
-    let mut chars = 0;
-    for m in &req.messages {
-        chars += m.content.chars().count();
-        for c in &m.tool_calls {
-            chars += c.name.len() + c.arguments.to_string().chars().count();
-        }
-    }
-    for t in &req.tools {
-        chars += t.name.len() + t.description.chars().count() + t.parameters.to_string().len();
-    }
-    Quote {
-        amount: (chars as f64 * input + CHAT_MAX_TOKENS as f64 * output) / 1e6,
-        unit: "USD".into(),
-        units: None,
-        unit_name: None,
-    }
+pub fn chat_quote(req: &Request, rates: (f64, f64)) -> Quote {
+    chat::quote(req, rates, CHAT_MAX_TOKENS)
 }
 
 pub fn text_body(req: &Request) -> Value {
@@ -596,14 +491,7 @@ pub fn text_body(req: &Request) -> Value {
     b
 }
 
-/// Models that think out loud may still send their thinking along.
-fn strip_thinking(text: &str) -> String {
-    let t = match text.rfind("</think>") {
-        Some(i) => &text[i + "</think>".len()..],
-        None => text,
-    };
-    t.trim().to_string()
-}
+use shotline_plugin::chat::strip_thinking;
 
 /// USD per million tokens (in, out) from a `type=text` model list.
 pub fn text_rates(list: &Value, id: &str) -> Option<(f64, f64)> {
@@ -631,19 +519,8 @@ pub fn text_quote(req: &Request, (input, output): (f64, f64)) -> Quote {
 }
 
 /// What a chat answer cost, from its `usage`.
-pub fn text_cost(answer: &Value, (input, output): (f64, f64)) -> Option<Quote> {
-    let used = |k: &str| {
-        answer
-            .pointer(&format!("/usage/{k}"))
-            .and_then(Value::as_f64)
-    };
-    let (i, o) = (used("prompt_tokens")?, used("completion_tokens")?);
-    Some(Quote {
-        amount: (i * input + o * output) / 1e6,
-        unit: "USD".into(),
-        units: Some(i + o),
-        unit_name: Some("tokens".into()),
-    })
+pub fn text_cost(answer: &Value, rates: (f64, f64)) -> Option<Quote> {
+    chat::cost(answer, rates)
 }
 
 /// USD for one image from a Venice model list entry: per resolution or flat, plus any charge
@@ -961,6 +838,7 @@ pub fn body(req: &Request) -> Result<(Map<String, Value>, Vec<usize>)> {
 impl Plugin for Venice {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "venice".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,

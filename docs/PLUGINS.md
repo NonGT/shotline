@@ -52,6 +52,10 @@ need.
 
 `describe` is called with no keys at all and must work without them.
 
+Settings that aren't secret and aren't needed, like a base URL or a list of models, go in
+`describe.optional_env` instead. They're passed when set, and `describe` is asked again with them,
+so they can change which models the plugin offers. Preferences shows them as plain text fields.
+
 ## Methods
 
 ### describe

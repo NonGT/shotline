@@ -36,6 +36,7 @@ pub fn runtime() -> tokio::runtime::Runtime {
 
 fn fal_description() -> Description {
     Description {
+        optional_env: vec![],
         name: "fal".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: PROTOCOL_VERSION,
@@ -54,6 +55,7 @@ pub fn load() -> Installed {
     let entries = runtime().block_on(discovery::describe_all(
         found,
         &home.join("cache").join("describe"),
+        &dotenv(),
     ));
     let mut plugins: Vec<Available> = entries
         .into_iter()

@@ -99,6 +99,9 @@ pub struct Description {
     /// Environment variables the plugin needs. Only these are passed to it.
     #[serde(default)]
     pub env: Vec<String>,
+    /// Ones it takes when they're set, and does without otherwise, e.g. a base URL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional_env: Vec<String>,
     pub models: Vec<ModelInfo>,
     /// It links shotline to a video editor: it answers `sequences`, and `open` if it can.
     #[serde(default, skip_serializing_if = "is_false")]

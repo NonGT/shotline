@@ -311,6 +311,7 @@ fn not_found(job: &str) -> crate::Error {
 impl Plugin for FakePlugin {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "fake".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,
@@ -523,6 +524,7 @@ pub struct FakeEditor;
 impl Plugin for FakeEditor {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "fake-editor".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,
