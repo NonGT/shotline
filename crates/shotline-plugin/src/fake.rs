@@ -130,6 +130,7 @@ fn models() -> Vec<ModelInfo> {
             id: "fake/chat".into(),
             op: Op::TextChat,
             tools: true,
+            images: true,
             ..ModelInfo::default()
         },
         ModelInfo {
@@ -506,7 +507,12 @@ fn chat(messages: &[Message]) -> Message {
         })
         .collect();
     if calls.is_empty() {
-        Message::new(Role::Assistant, format!("you said: {}", last.content))
+        // Says how many pictures came along, and which of them it couldn't read.
+        let seen = match last.images.iter().filter(|p| p.is_file()).count() {
+            0 => String::new(),
+            n => format!(" (and {n} pictures)"),
+        };
+        Message::new(Role::Assistant, format!("you said: {}{seen}", last.content))
     } else {
         Message {
             tool_calls: calls,

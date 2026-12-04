@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, RichText};
 use serde_json::Value;
 use shotline_core::dotenv;
-use shotline_core::protocol::ModelInfo;
+use shotline_core::protocol::{ModelInfo, Op};
 use shotline_core::{Format, ModelRef, Task};
 
 use crate::edit::{Action, task_name};
@@ -1585,6 +1585,15 @@ fn task_none(t: Task) -> String {
 }
 
 /// One job: the label on the left, the model list, and how the picked one is charged.
+/// For chat models, whether they can look at pictures attached for the agent.
+fn sees(m: &ModelInfo) -> &'static str {
+    match (m.op == Op::TextChat, m.images) {
+        (true, true) => " · sees pictures",
+        (true, false) => " · can't see pictures",
+        _ => "",
+    }
+}
+
 fn task_row(ui: &mut egui::Ui, list: &[PluginInfo], t: Task, pick: &mut Option<ModelRef>) {
     let name = {
         let n = task_name(t);
@@ -1638,7 +1647,7 @@ fn task_row(ui: &mut egui::Ui, list: &[PluginInfo], t: Task, pick: &mut Option<M
                             egui::FontSelection::Default,
                             egui::Align::Min,
                         );
-                    RichText::new(format!("\n{}", price_of(m)))
+                    RichText::new(format!("\n{}{}", price_of(m), sees(m)))
                         .small()
                         .color(theme::DUST)
                         .append_to(
@@ -1662,7 +1671,7 @@ fn task_row(ui: &mut egui::Ui, list: &[PluginInfo], t: Task, pick: &mut Option<M
     let mut notes = vec![];
     match found {
         Some((p, m)) => {
-            notes.push((price_of(m).to_string(), theme::GRAPHITE));
+            notes.push((format!("{}{}", price_of(m), sees(m)), theme::GRAPHITE));
             if !p.missing.is_empty() {
                 notes.push((format!("needs {}", p.missing.join(", ")), theme::FLAG));
             }

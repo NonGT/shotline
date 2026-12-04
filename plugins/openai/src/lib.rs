@@ -34,6 +34,7 @@ pub struct Listed {
     pub id: String,
     pub price: Option<(f64, f64)>,
     pub tools: bool,
+    pub images: bool,
 }
 
 type Done = (Vec<u8>, Option<Quote>);
@@ -75,10 +76,12 @@ pub fn parse_models(text: &str) -> Vec<Listed> {
                 }
                 None => (t, None),
             };
+            // Current models mostly see pictures; a local one is told otherwise in `new`.
             Listed {
                 id: id.to_string(),
                 price,
                 tools: true,
+                images: true,
             }
         })
         .collect()
@@ -117,7 +120,16 @@ pub fn models_from_list(v: &Value) -> Vec<Listed> {
                 .get("supported_parameters")
                 .and_then(Value::as_array)
                 .is_none_or(|p| p.iter().any(|x| x == "tools"));
-            Some(Listed { id, price, tools })
+            let images = m
+                .pointer("/architecture/input_modalities")
+                .and_then(Value::as_array)
+                .is_some_and(|i| i.iter().any(|x| x == "image"));
+            Some(Listed {
+                id,
+                price,
+                tools,
+                images,
+            })
         })
         .collect()
 }
@@ -150,6 +162,13 @@ pub fn map_error(status: u16, body: &Value) -> PluginError {
 
 impl OpenAi {
     pub fn new(key: Option<String>, base: &str, given: Option<Vec<Listed>>) -> OpenAi {
+        // Most models people run at home only read text.
+        let given = given.map(|mut l| {
+            if is_local(base) {
+                l.iter_mut().for_each(|m| m.images = false);
+            }
+            l
+        });
         OpenAi {
             key,
             base: base.trim_end_matches('/').into(),
@@ -267,6 +286,7 @@ impl Plugin for OpenAi {
                 id: m.id.clone(),
                 op: Op::TextChat,
                 tools: m.tools,
+                images: m.images,
                 price: Some(price.clone()),
                 ..ModelInfo::default()
             });

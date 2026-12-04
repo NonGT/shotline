@@ -58,29 +58,34 @@ fn models_come_with_prices_or_without() {
             Listed {
                 id: "a".into(),
                 price: Some((1.0, 2.0)),
-                tools: true
+                tools: true,
+                images: true
             },
             Listed {
                 id: "b".into(),
                 price: None,
-                tools: true
+                tools: true,
+                images: true
             },
             Listed {
                 id: "c".into(),
                 price: None,
-                tools: true
+                tools: true,
+                images: true
             },
         ]
     );
     // OpenRouter's list: USD a token, and which models take tools.
     let l = openai::models_from_list(&json!({"data": [
         {"id": "x/one", "pricing": {"prompt": "0.000001", "completion": "0.000004"},
-         "supported_parameters": ["tools", "temperature"]},
+         "supported_parameters": ["tools", "temperature"],
+         "architecture": {"input_modalities": ["text", "image"]}},
         {"id": "x/two", "supported_parameters": ["temperature"]},
         {"id": "gpt-plain"},
     ]}));
     assert_eq!(l[0].price, Some((1.0, 4.0)));
-    assert!(l[0].tools);
+    assert!(l[0].tools && l[0].images);
+    assert!(!l[2].images);
     assert_eq!((l[1].price, l[1].tools), (None, false));
     assert_eq!((l[2].price, l[2].tools), (None, true));
     assert!(openai::is_local("http://localhost:11434/v1"));
@@ -277,4 +282,37 @@ async fn its_settings_reach_describe_but_its_key_does_not() {
     // A changed setting is asked about again, not taken from the cache.
     std::fs::write(&env, "OPENAI_MODELS=one=1/2,two=1/2\n").unwrap();
     assert_eq!(ids().await, ["one", "two"]);
+}
+
+#[tokio::test]
+async fn pictures_go_along_as_content_parts() {
+    let s = mock().await;
+    let p = OpenAi::new(Some("k".into()), &s.uri(), priced()).with_local(false);
+    let dir = tempfile::tempdir().unwrap();
+    let pic = dir.path().join("paka.png");
+    std::fs::write(&pic, b"png").unwrap();
+    let mut r = chat("gpt-x");
+    r.messages[0].images = vec![pic, dir.path().join("gone.png")];
+    let with = p.quote(&r).await.unwrap().amount;
+    r.messages[0].images.truncate(1);
+    assert!(with > p.quote(&r).await.unwrap().amount);
+    r.messages[0].images.push(dir.path().join("gone.png"));
+    p.run(&r, dir.path()).await.unwrap();
+    let sent = &s.received_requests().await.unwrap()[0];
+    let body: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
+    let parts = body["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(parts[0], json!({"type": "text", "text": "list chapter 1"}));
+    assert_eq!(parts[1]["type"], "image_url");
+    assert!(
+        parts[1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert!(
+        parts[2]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("(picture left out:")
+    );
 }

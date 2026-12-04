@@ -314,12 +314,16 @@ static HOLD_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// What the agent's last message was, round by round, and the takes spent from its cards.
 static AGENT_SAW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 static SPENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+/// For each chat round: the film, how many messages went, and the pictures on the last one.
+type Round = (PathBuf, usize, Vec<PathBuf>);
+static AGENT_ROUNDS: std::sync::Mutex<Vec<Round>> = std::sync::Mutex::new(vec![]);
 
 fn chat_model() -> ModelInfo {
     ModelInfo {
         id: "glm-chat".into(),
         op: Op::TextChat,
         tools: true,
+        images: true,
         price: Some("per token".into()),
         ..ModelInfo::default()
     }
@@ -394,7 +398,18 @@ impl Host for TestHost {
                     name: "venice".into(),
                     runs: venice.0,
                     skipped: venice.1,
-                    description: Ok(d("venice", vec![haiku, chat_model()])),
+                    description: Ok(d(
+                        "venice",
+                        vec![
+                            haiku,
+                            chat_model(),
+                            ModelInfo {
+                                id: "glm-blind".into(),
+                                images: false,
+                                ..chat_model()
+                            },
+                        ],
+                    )),
                     missing: vec![],
                 },
                 PluginInfo {
@@ -801,19 +816,25 @@ impl Host for TestHost {
     /// Adds a chapter or prices a take when asked to, then says it's done.
     fn chat(
         &self,
-        _film: &Path,
+        film: &Path,
         plugin: &str,
         model: &str,
         messages: &[shotline_core::protocol::Message],
         _tools: &[shotline_core::protocol::Tool],
     ) -> anyhow::Result<(shotline_core::protocol::Message, String)> {
         use shotline_core::protocol::{Message, Role, ToolCall};
-        assert_eq!((plugin, model), ("venice", "glm-chat"));
+        assert_eq!(plugin, "venice");
+        assert!(["glm-chat", "glm-blind"].contains(&model), "{model}");
         AGENT_SAW
             .lock()
             .unwrap()
             .push(messages.last().unwrap().content.clone());
         let last = messages.last().unwrap();
+        AGENT_ROUNDS.lock().unwrap().push((
+            film.to_path_buf(),
+            messages.len(),
+            last.images.clone(),
+        ));
         let reply = if last.role == Role::Tool {
             Message::new(
                 Role::Assistant,
@@ -836,6 +857,8 @@ impl Host for TestHost {
                 ],
                 ..Message::new(Role::Assistant, "")
             }
+        } else if !last.images.is_empty() {
+            Message::new(Role::Assistant, "Nice pictures.")
         } else {
             Message::new(Role::Assistant, "Hello.")
         };
@@ -900,7 +923,7 @@ impl Host for TestHost {
         }
         assert_eq!(
             (ask.handle.as_str(), ask.prompt.as_str(), at),
-            ("paka", "side view", "$0.04")
+            ("paka", LONG_PROMPT.as_str(), "$0.04")
         );
         assert_eq!(ask.refs, [film.join(".shotline").join("dress.png")]);
         assert_eq!(
@@ -1004,6 +1027,9 @@ fn edit_the_cut_and_render() {
     );
 }
 
+static LONG_PROMPT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("side view{}", ", plain white background".repeat(16)));
+
 #[test]
 fn make_an_anchor_image() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1063,7 +1089,8 @@ fn make_an_anchor_image() {
     h.run();
     let prompt = h.get_by_role_and_label(Role::MultilineTextInput, "Image prompt");
     prompt.focus();
-    prompt.type_text("side view");
+    // Long enough to wrap; it once widened the popup past the window.
+    prompt.type_text(&LONG_PROMPT);
     h.run();
     // Paka has no anchors yet, so a picture from the web goes along instead.
     h.get_by_label("None: the image comes from the words alone.");
@@ -1101,6 +1128,9 @@ fn make_an_anchor_image() {
     assert!(anchors(&p).is_empty());
     wait(&mut h, 0.3);
     h.run_steps(4);
+    let screen = h.ctx.content_rect();
+    let keep = h.get_by_label("Keep").rect();
+    assert!(screen.contains_rect(keep), "{keep:?} off {screen:?}");
     h.get_by_label("Keep").click();
     // Its thumbnail loads in the background, slowly on some machines.
     wait(&mut h, 1.0);
@@ -7551,7 +7581,7 @@ fn the_agent_works_in_its_panel_and_waits_to_spend() {
         .with_git(None)
         .testing();
     let mut h = Harness::builder()
-        .with_max_steps(16)
+        .with_max_steps(64)
         .with_size(egui::vec2(1280.0, 900.0))
         .build_ui_state(|ui, s: &mut Shell| s.show(ui), shell);
     h.run();
@@ -7564,7 +7594,8 @@ fn the_agent_works_in_its_panel_and_waits_to_spend() {
     h.run();
     h.get_by_role_and_label(Role::ComboBox, "Agent").click();
     h.run();
-    h.get_by_label("venice · glm-chat\nper token").click();
+    h.get_by_label("venice · glm-chat\nper token · sees pictures")
+        .click();
     h.run();
     h.get_by_label("OK").click();
     h.run();
@@ -7572,7 +7603,8 @@ fn the_agent_works_in_its_panel_and_waits_to_spend() {
         UserConfig::load(&home).unwrap().assistant,
         Some(shotline_core::ModelRef::new("venice", "glm-chat"))
     );
-    h.get_by_label("venice · glm-chat");
+    let picked = h.get_by_role_and_label(Role::ComboBox, "Agent model");
+    assert_eq!(picked.value().as_deref(), Some("venice · glm-chat"));
 
     let ask = |h: &mut Harness<Shell>, text: &str| {
         let input = h.get_by_role_and_label(Role::TextInput, "Ask the agent");
@@ -7619,9 +7651,13 @@ fn the_agent_works_in_its_panel_and_waits_to_spend() {
     // Clicked straight after Spend, egui takes Send as part of a double click.
     wait(&mut h, 1.0);
     ask(&mut h, "hi");
-    let saw = AGENT_SAW.lock().unwrap().last().cloned().unwrap();
-    assert!(saw.contains("went ahead with `take 01-010`"), "{saw}");
-    assert!(saw.ends_with("hi"), "{saw}");
+    // Shared with the other agent tests running alongside, so look for this one's.
+    let saw = AGENT_SAW.lock().unwrap().clone();
+    assert!(
+        saw.iter()
+            .any(|s| s.contains("went ahead with `take 01-010`") && s.ends_with("hi")),
+        "{saw:?}"
+    );
     h.get_by_label("Hello.");
 
     // Cmd+J closes it.
@@ -7642,8 +7678,14 @@ fn agent_look() {
         Some(&shotline_core::ModelRef::new("venice", "glm-chat")),
     )
     .unwrap();
-    let shell = Shell::new(Some(p), home, tmp.path())
-        .with_plugins(vec![], Some(Arc::new(TestHost)))
+    let described = TestHost
+        .plugins()
+        .0
+        .into_iter()
+        .filter_map(|p| p.description.ok())
+        .collect();
+    let shell = Shell::new(Some(p.clone()), home, tmp.path())
+        .with_plugins(described, Some(Arc::new(TestHost)))
         .with_git(None)
         .testing();
     let mut h = Harness::builder()
@@ -7654,6 +7696,14 @@ fn agent_look() {
     h.get_by_role_and_label(Role::Button, "Agent").click();
     wait(&mut h, 0.3);
     snap_shell(&mut h, "agent-empty");
+    let face = tmp.path().join("paka.png");
+    picture(&face, 300, 400, [0xd8, 0xb0, 0x90], [0x40, 0x30, 0x28]);
+    let set = tmp.path().join("forest.png");
+    picture(&set, 640, 360, [0x50, 0x80, 0x60], [0x10, 0x20, 0x18]);
+    h.input_mut()
+        .dropped_files
+        .push(Arc::new(Dropped(face.clone())));
+    h.run();
     let input = h.get_by_role_and_label(Role::TextInput, "Ask the agent");
     input.focus();
     input.type_text("add a chapter and shoot 01-010");
@@ -7662,7 +7712,34 @@ fn agent_look() {
     h.run();
     wait_for_shell(&mut h, |h| !h.state().film().unwrap().agent_running());
     wait(&mut h, 0.3);
+    h.input_mut().dropped_files.push(Arc::new(Dropped(set)));
+    h.input_mut().dropped_files.push(Arc::new(Dropped(face)));
+    wait(&mut h, 0.3);
     snap_shell(&mut h, "agent");
+    Project::open(&p.root)
+        .unwrap()
+        .set_model(
+            shotline_core::Task::Assistant,
+            Some(&shotline_core::ModelRef::new("venice", "glm-blind")),
+        )
+        .unwrap();
+    h.state_mut().command(MenuCommand::Reload);
+    wait(&mut h, 0.3);
+    snap_shell(&mut h, "agent-blind");
+    h.get_by_role_and_label(Role::ComboBox, "Agent model")
+        .click();
+    h.run();
+    snap_shell(&mut h, "agent-models");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    // egui paints on and on while files are held over the window.
+    h.input_mut()
+        .hovered_files
+        .push(egui::HoveredFile::default());
+    h.run_steps(2);
+    snap_shell(&mut h, "agent-drop");
+    h.input_mut().hovered_files.clear();
+    h.run_steps(2);
     h.state_mut().command(MenuCommand::Preferences);
     h.run();
     // The page's, not the top bar's.
@@ -7672,4 +7749,174 @@ fn agent_look() {
         .click();
     wait(&mut h, 0.3);
     snap_shell(&mut h, "agent-prefs");
+}
+
+/// A file dropped on the window, as the integration would hand it over.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn the_agent_gets_pictures_and_remembers_the_talk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = film(tmp.path());
+    let home = tmp.path().join("home");
+    UserConfig::set_assistant(
+        &home,
+        Some(&shotline_core::ModelRef::new("venice", "glm-chat")),
+    )
+    .unwrap();
+    let pics: Vec<PathBuf> = ["paka face.png", "forest.jpg", "notes.txt"]
+        .iter()
+        .map(|n| tmp.path().join(n))
+        .collect();
+    for f in &pics[..2] {
+        image::RgbImage::new(8, 8).save(f).unwrap();
+    }
+    std::fs::write(&pics[2], "not a picture").unwrap();
+    let open = || {
+        let described = TestHost
+            .plugins()
+            .0
+            .into_iter()
+            .filter_map(|p| p.description.ok())
+            .collect();
+        let shell = Shell::new(Some(p.clone()), home.clone(), tmp.path())
+            .with_plugins(described, Some(Arc::new(TestHost)))
+            .with_git(None)
+            .testing();
+        let mut h = Harness::builder()
+            // Thumbnails load slowly on CI.
+            .with_max_steps(64)
+            .with_size(egui::vec2(1280.0, 900.0))
+            .build_ui_state(|ui, s: &mut Shell| s.show(ui), shell);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Agent").click();
+        h.run();
+        h
+    };
+    let mut h = open();
+
+    // Dropped on the panel; only pictures are taken, and one can be taken off again.
+    for f in &pics {
+        h.input_mut()
+            .dropped_files
+            .push(Arc::new(Dropped(f.clone())));
+    }
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Take off forest.jpg")
+        .click();
+    h.run();
+    assert!(h.query_by_label("Take off forest.jpg").is_none());
+    assert!(h.query_by_label("Take off notes.txt").is_none());
+    h.get_by_label("Take off paka face.png");
+
+    // A picture alone can be sent: copied into the film, seen by the model and named to it.
+    // (Straight after Take off, egui would take it as a double click.)
+    wait(&mut h, 1.0);
+    h.get_by_role_and_label(Role::Button, "Send").click();
+    h.run();
+    assert!(wait_for_shell(&mut h, |h| !h
+        .state()
+        .film()
+        .unwrap()
+        .agent_running()));
+    h.run();
+    let copied = p.root.join(".shotline/cache/attached/001-paka-face.png");
+    assert!(copied.is_file());
+    let rounds = || -> Vec<(usize, Vec<PathBuf>)> {
+        AGENT_ROUNDS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(f, _, _)| *f == p.root)
+            .map(|(_, n, i)| (n.to_owned(), i.clone()))
+            .collect()
+    };
+    assert_eq!(rounds(), [(2, vec![copied])]);
+    let saw = AGENT_SAW.lock().unwrap().clone();
+    assert!(
+        saw.iter()
+            .any(|s| s.contains("`.shotline/cache/attached/001-paka-face.png`")),
+        "{saw:?}"
+    );
+    h.get_by_label("Nice pictures.");
+    assert!(h.query_by_label("Take off paka face.png").is_none());
+
+    // Closed and opened again, the talk is still there and carries on from where it was.
+    drop(h);
+    let mut h = open();
+    h.get_by_label("Nice pictures.");
+    let input = h.get_by_role_and_label(Role::TextInput, "Ask the agent");
+    input.focus();
+    input.type_text("and now?");
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Send").click();
+    h.run();
+    assert!(wait_for_shell(&mut h, |h| !h
+        .state()
+        .film()
+        .unwrap()
+        .agent_running()));
+    // The system prompt, the picture, its answer, and this.
+    assert_eq!(rounds().last().unwrap().0, 4);
+
+    // A model that can't see them is told how to work from them anyway, and the panel says so.
+    // Switched in the panel: the film's own from now on, one step to undo.
+    let own = || {
+        Project::open(&p.root)
+            .unwrap()
+            .config
+            .model_set(shotline_core::Task::Assistant)
+    };
+    h.get_by_role_and_label(Role::ComboBox, "Agent model")
+        .click();
+    h.run();
+    h.get_by_label("venice · glm-blind\ncan't see pictures")
+        .click();
+    h.run();
+    let blind = shotline_core::ModelRef::new("venice", "glm-blind");
+    assert_eq!(own(), Some(blind.clone()));
+    h.state_mut().command(MenuCommand::Undo);
+    h.run();
+    assert_eq!(own(), None);
+    h.state_mut().command(MenuCommand::Redo);
+    h.run();
+    assert_eq!(own(), Some(blind));
+    h.input_mut()
+        .dropped_files
+        .push(Arc::new(Dropped(pics[1].clone())));
+    h.run();
+    h.get_by_label_contains("glm-blind can't see pictures");
+    wait(&mut h, 1.0);
+    h.get_by_role_and_label(Role::Button, "Send").click();
+    h.run();
+    assert!(wait_for_shell(&mut h, |h| !h
+        .state()
+        .film()
+        .unwrap()
+        .agent_running()));
+    assert_eq!(rounds().last().unwrap().1, Vec::<PathBuf>::new());
+    let saw = AGENT_SAW.lock().unwrap().clone();
+    assert!(
+        saw.iter()
+            .any(|s| s.contains("002-forest.jpg") && s.contains("the image model can")),
+        "{saw:?}"
+    );
+
+    // New chat forgets it, here and on disk.
+    h.run();
+    h.get_by_role_and_label(Role::Button, "New chat").click();
+    h.run();
+    assert!(h.query_by_label("Nice pictures.").is_none());
+    assert!(!p.root.join(".shotline/cache/chat.json").exists());
 }

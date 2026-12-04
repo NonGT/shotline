@@ -866,7 +866,15 @@ command, and the agent hears what was spent or turned down with the next ask. On
 to undo: the film's text files (and any new pictures or sounds) as they were before it, jobs and
 the ledger left alone. The film is read again as it works, as for any change from outside. Its
 model is Preferences, Agent (every film, in config.toml), or the film's own `[assistant]` from
-Film settings, Default Models. New chat starts over; what was done stays.
+Film settings, Default Models; the model under the panel's title switches it as it goes (it says
+which models can see pictures), as the film's own and one step to undo. New chat starts over; what
+was done stays.
+
+Pictures go with an ask from the picture button or dropped on the panel (up to 8). They're copied
+to `.shotline/cache/attached/` and named to the agent by path, so it can make one an anchor, a
+shot's picture or its start frame; a model that can see pictures gets them too. The conversation
+is kept in `.shotline/cache/chat.json` and read again when the film opens; each round sends the
+last 10 asks with what came of them, so a long talk doesn't cost more and more.
 
 The Cost tab is for reading. Under the total it splits money held into jobs still running and
 ones that look stuck (with Release… for those), then shows each plugin's balance (asked each time

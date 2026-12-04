@@ -214,3 +214,27 @@ fn it_stops_when_told_and_after_too_many_rounds() {
     assert!(answers[0].content.contains("open already"));
     assert!(answers[1].content.contains("no tool called nope"));
 }
+
+#[test]
+fn a_long_talk_sends_only_its_last_asks_and_carries_on_later() {
+    use shotline_tools::agent::KEEP_ASKS;
+    let mut a = Agent::new();
+    for i in 0..KEEP_ASKS + 3 {
+        a.messages
+            .push(Message::new(Role::User, format!("ask {i}")));
+        a.messages.push(calls(&[("shot_ls", json!({}))]));
+        a.messages.push(Message::tool("c0", "listed"));
+        a.messages.push(Message::new(Role::Assistant, "ok"));
+    }
+    let w = a.window();
+    assert_eq!(w[0].role, Role::System);
+    assert_eq!(w[1].content, "ask 3");
+    assert_eq!(w.len(), 1 + KEEP_ASKS * 4);
+
+    // Kept without the system prompt, and carried on with today's.
+    let kept = a.kept().to_vec();
+    assert_eq!(kept[0].content, "ask 0");
+    let b = Agent::resume(kept.clone());
+    assert_eq!(b.messages[0], Agent::new().messages[0]);
+    assert_eq!(&b.messages[1..], &kept[..]);
+}

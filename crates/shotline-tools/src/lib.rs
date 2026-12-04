@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod agent;
@@ -27,7 +27,7 @@ pub struct ToolDef {
 }
 
 /// What a call does.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Plan {
     /// `shotline init <dir> ...` in the folder the server started in; the film is `dir` after.
     Init { dir: String, args: Vec<String> },

@@ -548,10 +548,20 @@ impl Maker {
                         ui.label(model);
                         ui.end_row();
                         if !self.prompt.trim().is_empty() {
-                            ui.label(RichText::new("Prompt").color(theme::DUST));
-                            ui.add(egui::Label::new(
-                                RichText::new(self.prompt.trim()).color(theme::GRAPHITE),
-                            ));
+                            ui.vertical(|ui| ui.label(RichText::new("Prompt").color(theme::DUST)));
+                            // A grid cell doesn't wrap on its own; a long prompt would widen
+                            // the whole popup past the window.
+                            let prompt = self.prompt.trim();
+                            ui.scope(|ui| {
+                                ui.set_max_width(side - 80.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(short(prompt, 200)).color(theme::GRAPHITE),
+                                    )
+                                    .wrap(),
+                                )
+                                .on_hover_text(prompt);
+                            });
                             ui.end_row();
                         }
                         if !self.refs.is_empty() {
@@ -564,7 +574,7 @@ impl Maker {
                             ui.end_row();
                         }
                     });
-                ui.add_space(ui.available_height() - 150.0);
+                ui.add_space((ui.available_height() - 150.0).max(12.0));
                 let what = match &self.target {
                     For::Element(h) => format!("Keep adds it to @{h}'s anchors."),
                     For::Shot(r) => format!("Keep adds it to {r}'s pictures."),
