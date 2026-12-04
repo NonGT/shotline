@@ -4431,7 +4431,6 @@ dependencies = [
  "predicates",
  "reqwest",
  "rmcp",
- "schemars",
  "serde",
  "serde_json",
  "shotline-builtin",
@@ -4439,6 +4438,7 @@ dependencies = [
  "shotline-engine",
  "shotline-media",
  "shotline-plugin",
+ "shotline-tools",
  "shotline-ui",
  "tokio",
  "toml",
@@ -4584,6 +4584,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "shotline-tools"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "shotline-protocol",
 ]
 
 [[package]]

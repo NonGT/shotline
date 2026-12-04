@@ -9,6 +9,7 @@ use shotline_core::{
     Draft, Git, Kind, ModelOverride, Project, Shot, ShotRef, Transition, Voice, build,
 };
 
+mod agent;
 mod bridge;
 mod cost;
 mod draft;
@@ -197,6 +198,15 @@ enum Cmd {
     Bridge(BridgeCmd),
     /// Serve the commands as MCP tools over stdio, for an agent to drive
     Mcp,
+    /// Ask the co-director to do something; it chats with the film's assistant model and runs
+    /// the tools itself, but only prices what costs money
+    Agent {
+        text: String,
+        #[arg(long)]
+        plugin: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Open the desktop app on the film
     Ui { dir: Option<PathBuf> },
     /// Serves the built-in fake plugin over stdio, for tests and dry runs
@@ -1589,6 +1599,15 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Mcp => mcp::serve(cli.project.clone())?,
+        Cmd::Agent {
+            ref text,
+            ref plugin,
+            ref model,
+        } => {
+            let p = open()?;
+            let (plugin, model) = agent::model(&p, plugin.clone(), model.clone())?;
+            agent::ask(p, plugin, model, text)?
+        }
         Cmd::Ui { ref dir } => {
             // Outside a film the app asks for one.
             let p = match (dir, &cli.project) {
