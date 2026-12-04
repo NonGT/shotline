@@ -1769,6 +1769,18 @@ impl App {
             .map(Deck::position)
     }
 
+    /// Whether ffprobe has said how long every take on shotline's own cut is, so the timeline
+    /// won't move any more.
+    pub fn cut_lengths_known(&self) -> bool {
+        let known = self.clip_lengths.lock().unwrap();
+        self.film
+            .cut
+            .iter()
+            .filter(|c| c.take.is_some())
+            .filter_map(|c| c.video.as_ref())
+            .all(|v| known.get(v).is_some_and(Option::is_some))
+    }
+
     pub fn is_playing(&self) -> bool {
         self.deck.as_ref().is_some_and(Deck::is_playing)
             || self
