@@ -276,6 +276,8 @@ pub(crate) enum Action {
     ReplaceShotImage(ShotRef, usize, PathBuf),
     /// A made image off the Browse existing list, by job id; its file stays.
     ForgetImage(String),
+    /// A thrown out image back on the lists, by job id.
+    KeepImage(String),
     ShotImageNote(ShotRef, usize, String),
     /// What an element's anchor shows in this shot, by its path.
     AnchorNote(ShotRef, String, String),
@@ -338,6 +340,7 @@ impl Action {
                 format!("Anchors of @{}", el.handle)
             }
             Action::ForgetImage(_) => "Forgot a made image".into(),
+            Action::KeepImage(_) => "Put back a made image".into(),
             Action::Timeline(_) => "Cut".into(),
             Action::AddTrack(_) => "Music".into(),
         }
@@ -459,7 +462,7 @@ impl Action {
                 out.extend(naming(p, &el.handle));
                 out
             }
-            Action::ForgetImage(id) => p
+            Action::ForgetImage(id) | Action::KeepImage(id) => p
                 .job(id)
                 .map(|j| p.job_dir(j.id).join("job.toml"))
                 .into_iter()
@@ -1164,6 +1167,11 @@ impl App {
                 let j = p.job(&id)?;
                 p.set_discarded(j.id, true)?;
                 "image thrown out; undo brings it back".to_string().into()
+            }
+            Action::KeepImage(id) => {
+                let j = p.job(&id)?;
+                p.set_discarded(j.id, false)?;
+                "image put back".to_string().into()
             }
             Action::ReplaceShotImage(r, i, file) => {
                 let dest = p.replace_shot_image(r, i, &file)?;

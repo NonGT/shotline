@@ -7208,3 +7208,116 @@ fn picks_up_a_take_shot_while_the_app_was_closed() {
     h.run_steps(4);
     assert!(h.state().film().is_none());
 }
+
+#[test]
+fn assets_show_put_back_and_delete_thrown_out_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = film(tmp.path());
+    let made = |brief: &str, shot: Option<ShotRef>, who: Option<&str>| {
+        let mut j = Job::new(Op::ImageGenerate, "fake", "fake/image");
+        j.shot = shot;
+        j.who = who.map(Into::into);
+        j.brief = Some(brief.into());
+        let mut j = p.create_job(j).unwrap();
+        std::fs::write(p.job_dir(j.id).join("out.png"), brief).unwrap();
+        j.outputs = vec!["out.png".into()];
+        j.status = JobStatus::Done;
+        p.save_job(&j).unwrap();
+        j
+    };
+    made("rain on the path", Some(R), None);
+    let old = made("paka front", None, Some("paka"));
+    made("paka side view", None, Some("paka"));
+    p.set_discarded(old.id, true).unwrap();
+
+    let app = App::new(p.clone(), tmp.path().join("home")).silent();
+    let mut h = Harness::builder()
+        .with_max_steps(16)
+        .with_size(egui::vec2(1100.0, 1000.0))
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.step();
+    h.get_by_label("Assets").click();
+    h.run();
+    let seen = |h: &Harness<App>, s: &str| h.query_all_by_label_contains(s).count() > 0;
+    assert!(seen(&h, "rain on the path"));
+    assert!(seen(&h, "paka side view"));
+    assert!(!seen(&h, "paka front"));
+
+    // Thrown out ones come in greyed, and go back.
+    h.get_by_label("Show thrown out (1)").click();
+    h.run();
+    h.get_by_label_contains("Put back ").click();
+    h.run();
+    assert!(!p.job(&old.id.to_string()).unwrap().discarded);
+
+    // Thrown out again, then deleted for good: the file goes, the job stays.
+    h.run();
+    h.query_all_by_label_contains("paka front")
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Throw out"))
+        })
+        .unwrap()
+        .click();
+    h.run();
+    assert!(p.job(&old.id.to_string()).unwrap().discarded);
+    h.get_by_label_contains("Delete thrown out").click();
+    h.run();
+    h.get_by_label("Delete").click();
+    h.run();
+    assert!(!p.job_dir(old.id).join("out.png").exists());
+    assert!(p.job_dir(old.id).join("job.toml").exists());
+    assert!(!seen(&h, "paka front"));
+}
+
+/// The Assets page with a thrown out image and the delete dialog, to look at:
+/// `cargo test -p shotline-ui --test ui assets_look -- --ignored`.
+#[test]
+#[ignore]
+fn assets_look() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = film(tmp.path());
+    let png = {
+        let mut out = vec![];
+        let img = image::RgbImage::from_fn(320, 200, |x, y| {
+            image::Rgb([(x / 2) as u8, (y / 2) as u8 + 40, 120])
+        });
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    };
+    for (brief, shot, who, gone) in [
+        ("rain on the path, low angle", Some(R), None, false),
+        ("paka front, plain light", None, Some("paka"), true),
+        ("paka side view", None, Some("paka"), false),
+    ] {
+        let mut j = Job::new(Op::ImageGenerate, "fake", "fake/image");
+        j.shot = shot;
+        j.who = who.map(Into::into);
+        j.brief = Some(brief.into());
+        let mut j = p.create_job(j).unwrap();
+        std::fs::write(p.job_dir(j.id).join("out.png"), &png).unwrap();
+        j.outputs = vec!["out.png".into()];
+        j.status = JobStatus::Done;
+        j.discarded = gone;
+        p.save_job(&j).unwrap();
+    }
+    let app = App::new(p.clone(), tmp.path().join("home")).silent();
+    let mut h = Harness::builder()
+        .with_max_steps(16)
+        .with_size(egui::vec2(1100.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.step();
+    h.get_by_label("Assets").click();
+    h.run();
+    h.get_by_label("Show thrown out (1)").click();
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    snap(&mut h, "assets");
+    h.get_by_label_contains("Delete thrown out").click();
+    h.run();
+    snap(&mut h, "assets-delete");
+}

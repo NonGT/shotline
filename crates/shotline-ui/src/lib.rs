@@ -3,6 +3,7 @@
 //! both always agree.
 
 mod anchor;
+mod assets;
 mod bridge;
 mod browse;
 mod busy;
@@ -55,15 +56,17 @@ pub enum Tab {
     Elements,
     Shots,
     Cut,
+    Assets,
     Cost,
 }
 
 impl Tab {
-    const ALL: [(Tab, &str); 5] = [
+    const ALL: [(Tab, &str); 6] = [
         (Tab::Story, "Story"),
         (Tab::Elements, "Elements"),
         (Tab::Shots, "Shots"),
         (Tab::Cut, "Cut"),
+        (Tab::Assets, "Assets"),
         (Tab::Cost, "Cost"),
     ];
 
@@ -77,6 +80,7 @@ impl Tab {
             Tab::Elements => icon::ELEMENTS,
             Tab::Shots => icon::SHOTS,
             Tab::Cut => icon::CUT,
+            Tab::Assets => icon::IMAGE,
             Tab::Cost => icon::COST,
         }
     }
@@ -105,6 +109,8 @@ struct Film {
     made: usize,
     /// Every image made and not thrown out, newest first.
     images: Vec<shotline_core::MadeImage>,
+    /// Those thrown out whose files are still there.
+    thrown: Vec<shotline_core::MadeImage>,
     /// Takes whose last frame was taken, with it, newest first.
     last_frames: Vec<(Take, PathBuf)>,
     /// Made images in use somewhere, by their path: where.
@@ -545,6 +551,7 @@ pub struct App {
     timeline_form: Timeline,
     render: Arc<Mutex<cut::Render>>,
     cost_view: cost::View,
+    assets: assets::View,
     voice_lists: Arc<Mutex<HashMap<String, VoiceList>>>,
     /// Lines recorded with a speaker's voice before it changed, and whether they're listed.
     pub(crate) old_voice: Option<(String, Vec<OldLine>, bool)>,
@@ -946,6 +953,7 @@ impl App {
             timeline_form: Timeline::default(),
             render: Arc::default(),
             cost_view: cost::View::default(),
+            assets: assets::View::default(),
             voice_lists: Arc::default(),
             old_voice: None,
             voice_preview: None,
@@ -1893,6 +1901,10 @@ impl App {
             chapters.push((c, shots));
         }
         let timeline = p.timeline()?;
+        let (thrown, images) = p
+            .made_images_all()?
+            .into_iter()
+            .partition(|m| m.job.discarded);
         self.film = Film {
             story: read(&p.root.join("story.md")),
             style: read(&p.root.join("style.md")),
@@ -1905,7 +1917,8 @@ impl App {
             takes,
             made: p.selected_take_ids()?.len(),
             in_use: HashMap::new(),
-            images: p.made_images()?,
+            images,
+            thrown,
             last_frames: p.last_frames()?,
         };
         self.film.in_use = in_use(&self.film, &self.project.root);
@@ -2115,6 +2128,7 @@ impl App {
             Tab::Elements => self.elements(ui),
             Tab::Shots => self.shots(ui),
             Tab::Cut => self.cut(ui),
+            Tab::Assets => self.assets(ui),
             Tab::Cost => self.costs(ui),
         }
         self.git_dialog(ui);
