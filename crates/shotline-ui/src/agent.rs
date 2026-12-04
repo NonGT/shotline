@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use eframe::egui::{self, RichText};
 use shotline_core::ModelRef;
@@ -13,6 +13,11 @@ use shotline_tools::agent::{Agent, Event, Hands};
 
 use crate::edit::Snapshot;
 use crate::{App, Host, icon, kit, theme};
+
+/// The log and the conversation are only ever pushed to, so one left by a panic is still fine.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// One line of the conversation as the panel shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +85,7 @@ impl Panel {
     }
 
     pub(crate) fn log(&self) -> Vec<Entry> {
-        self.log.lock().unwrap().clone()
+        lock(&self.log).clone()
     }
 }
 
@@ -209,12 +214,8 @@ impl App {
         };
         self.flush();
         self.agent.input.clear();
-        self.agent
-            .log
-            .lock()
-            .unwrap()
-            .push(Entry::Asked(text.clone()));
-        let told = std::mem::take(&mut *self.agent.told.lock().unwrap());
+        lock(&self.agent.log).push(Entry::Asked(text.clone()));
+        let told = std::mem::take(&mut *lock(&self.agent.told));
         let sent = if told.is_empty() {
             text.clone()
         } else {
@@ -239,11 +240,17 @@ impl App {
             ctx.clone(),
         );
         std::thread::spawn(move || {
-            let mut a = agent.lock().unwrap();
-            a.ask(&hands, &sent, &stop, &mut |e| {
-                apply(&mut log.lock().unwrap(), e);
-                ctx.request_repaint();
-            });
+            // A panic in a plugin call mustn't leave the panel working for ever.
+            let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut a = lock(&agent);
+                a.ask(&hands, &sent, &stop, &mut |e| {
+                    apply(&mut lock(&log), e);
+                    ctx.request_repaint();
+                });
+            }));
+            if went.is_err() {
+                lock(&log).push(Entry::Stopped("something broke; ask again".into()));
+            }
             done.store(true, Ordering::Relaxed);
             ctx.request_repaint();
         });
@@ -278,8 +285,8 @@ impl App {
             return;
         }
         self.agent.agent = Arc::default();
-        self.agent.log.lock().unwrap().clear();
-        self.agent.told.lock().unwrap().clear();
+        lock(&self.agent.log).clear();
+        lock(&self.agent.told).clear();
     }
 
     /// Spends what card `i` waits on, on a thread.
@@ -288,7 +295,7 @@ impl App {
             return;
         };
         let plan = {
-            let mut log = self.agent.log.lock().unwrap();
+            let mut log = lock(&self.agent.log);
             let Some(Entry::Price { plan, state, .. }) = log.get_mut(i) else {
                 return;
             };
@@ -303,11 +310,14 @@ impl App {
             ctx.clone(),
         );
         std::thread::spawn(move || {
-            let r = host.tool(&film, &args, Some(true));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.tool(&film, &args, Some(true))
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("something broke while spending")));
             let line = |s: &str| s.lines().last().unwrap_or("").to_string();
             let state = match r {
                 Ok((true, out)) => {
-                    told.lock().unwrap().push(format!(
+                    lock(&told).push(format!(
                         "the user went ahead with `{}`, which said: {}.",
                         args.join(" "),
                         line(&out)
@@ -317,7 +327,7 @@ impl App {
                 Ok((false, out)) => Spend::Failed(line(&out)),
                 Err(e) => Spend::Failed(format!("{e:#}")),
             };
-            if let Some(Entry::Price { state: s, .. }) = log.lock().unwrap().get_mut(i) {
+            if let Some(Entry::Price { state: s, .. }) = lock(&log).get_mut(i) {
                 *s = state;
             }
             ctx.request_repaint();
@@ -325,15 +335,11 @@ impl App {
     }
 
     fn pass_card(&mut self, i: usize) {
-        if let Some(Entry::Price { state, about, .. }) = self.agent.log.lock().unwrap().get_mut(i)
+        if let Some(Entry::Price { state, about, .. }) = lock(&self.agent.log).get_mut(i)
             && *state == Spend::Waiting
         {
             *state = Spend::Passed;
-            self.agent
-                .told
-                .lock()
-                .unwrap()
-                .push(format!("the user said no to \"{about}\" for now."));
+            lock(&self.agent.told).push(format!("the user said no to \"{about}\" for now."));
         }
     }
 
@@ -406,7 +412,7 @@ impl App {
                 if kit::icon_button(ui, icon::CLOSE, "Close the agent").clicked() {
                     self.agent.open = false;
                 }
-                let can = !self.agent.running() && !self.agent.log.lock().unwrap().is_empty();
+                let can = !self.agent.running() && !lock(&self.agent.log).is_empty();
                 if ui
                     .add_enabled(can, egui::Button::new("New chat"))
                     .on_hover_text("start over; what it did stays done")
