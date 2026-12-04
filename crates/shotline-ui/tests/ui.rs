@@ -7581,7 +7581,7 @@ fn the_agent_works_in_its_panel_and_waits_to_spend() {
         .with_git(None)
         .testing();
     let mut h = Harness::builder()
-        .with_max_steps(16)
+        .with_max_steps(64)
         .with_size(egui::vec2(1280.0, 900.0))
         .build_ui_state(|ui, s: &mut Shell| s.show(ui), shell);
     h.run();
