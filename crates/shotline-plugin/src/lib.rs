@@ -11,6 +11,7 @@ use shotline_protocol::{
     Status, Usage, Voices,
 };
 
+pub mod chat;
 pub mod conformance;
 pub mod discovery;
 pub mod fake;

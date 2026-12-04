@@ -40,6 +40,7 @@ pub struct FilmCraft;
 impl Plugin for FilmCraft {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "filmcraft".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,

@@ -356,6 +356,10 @@ impl Host for TestHost {
             ..ModelInfo::default()
         };
         let d = |name: &str, models| Description {
+            optional_env: match name {
+                "venice" => vec!["VENICE_BASE_URL".into()],
+                _ => vec![],
+            },
             name: name.into(),
             version: "1".into(),
             protocol: 1,
@@ -1019,6 +1023,7 @@ fn make_an_anchor_image() {
     };
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -1133,6 +1138,7 @@ fn a_shot_s_pictures_and_a_take() {
         .silent();
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -1425,6 +1431,7 @@ fn translate_only_when_it_helps() {
     app.set_plugins(
         vec![
             Description {
+                optional_env: vec![],
                 name: "fal".into(),
                 version: "1".into(),
                 protocol: 1,
@@ -1434,6 +1441,7 @@ fn translate_only_when_it_helps() {
                 models: vec![model("fal-ai/nano-banana", Op::ImageGenerate)],
             },
             Description {
+                optional_env: vec![],
                 name: "venice".into(),
                 version: "1".into(),
                 protocol: 1,
@@ -1615,6 +1623,7 @@ fn edit_elements() {
     let voices: Arc<dyn Host> = Arc::new(TestHost);
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "elevenlabs".into(),
             version: "1".into(),
             protocol: 1,
@@ -2395,6 +2404,7 @@ fn an_editor_s_sequence_on_the_cut_page() {
 
 fn editor_plugin() -> Description {
     Description {
+        optional_env: vec![],
         name: "filmcraft".into(),
         version: "0.1.0".into(),
         protocol: 1,
@@ -2511,6 +2521,7 @@ fn on_main_edit_picking(
         .picking(picks)
         .silent();
     let local = Description {
+        optional_env: vec![],
         name: "local".into(),
         version: "0.1.0".into(),
         protocol: 1,
@@ -2524,6 +2535,7 @@ fn on_main_edit_picking(
         app: String::new(),
     };
     let fal = Description {
+        optional_env: vec![],
         name: "fal".into(),
         version: "0.1.0".into(),
         protocol: 1,
@@ -2542,6 +2554,7 @@ fn on_main_edit_picking(
         app: String::new(),
     };
     let sfx = Description {
+        optional_env: vec![],
         name: "elevenlabs".into(),
         version: "0.1.0".into(),
         protocol: 1,
@@ -4259,6 +4272,7 @@ fn a_shot_on_another_model() {
     };
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -4910,6 +4924,21 @@ fn plugins_in_preferences() {
     h.run();
     let runs = h.get_by_role_and_label(Role::ComboBox, "Runs from");
     assert!(runs.value().unwrap().starts_with("First on PATH"));
+
+    // Something like a base URL isn't a secret and isn't needed; it's typed in the open.
+    let base = h.get_by_role_and_label(Role::TextInput, "VENICE_BASE_URL");
+    base.focus();
+    base.type_text("http://localhost:1");
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    let env = std::fs::read_to_string(tmp.path().join("home/.env")).unwrap();
+    assert!(env.contains("VENICE_BASE_URL=http://localhost:1"), "{env}");
+    open(&mut h);
+    h.get_by_role_and_label(Role::Button, "venice").click();
+    h.run();
+    let base = h.get_by_role_and_label(Role::TextInput, "VENICE_BASE_URL");
+    assert_eq!(base.value().as_deref(), Some("http://localhost:1"));
 }
 
 #[test]
@@ -5354,6 +5383,7 @@ fn remake_starts_from_what_a_picture_was_made_with() {
     let mut app = App::new(p.clone(), tmp.path().join("home")).silent();
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -5469,6 +5499,7 @@ fn no_more_lines_than_the_video_model_takes() {
     s.recipe = Some(shotline_core::SPOKEN.into());
     p.save_shot(R, &s).unwrap();
     let video = |mix: bool| Description {
+        optional_env: vec![],
         name: "fal".into(),
         version: "1".into(),
         protocol: 1,
@@ -5831,6 +5862,7 @@ fn shots() {
         .silent();
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -5963,6 +5995,7 @@ fn a_running_take_can_be_cancelled() {
         .silent();
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -6016,6 +6049,7 @@ fn a_failed_take_is_shot_again_after_its_price() {
         .silent();
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "fal".into(),
             version: "1".into(),
             protocol: 1,
@@ -6299,6 +6333,7 @@ fn a_new_voice_flags_lines_recorded_with_the_old() {
         .silent();
     app.set_plugins(
         vec![Description {
+            optional_env: vec![],
             name: "elevenlabs".into(),
             version: "1".into(),
             protocol: 1,
@@ -6744,6 +6779,7 @@ fn ask_bridge_price(h: &mut Harness<App>) {
 
 fn fal_video() -> Vec<Description> {
     vec![Description {
+        optional_env: vec![],
         name: "fal".into(),
         version: "1".into(),
         protocol: 1,

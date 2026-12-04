@@ -171,6 +171,7 @@ impl WaveSpeed {
 impl Plugin for WaveSpeed {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "wavespeed".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,

@@ -200,6 +200,9 @@ pub struct Entry {
 struct Cached {
     key: String,
     description: Description,
+    /// The optional_env values it was described with.
+    #[serde(default)]
+    settings: Vec<(String, String)>,
 }
 
 fn cache_key(f: &Found) -> Option<String> {
@@ -215,8 +218,9 @@ fn cache_key(f: &Found) -> Option<String> {
 }
 
 /// Asks each plugin to describe itself, reusing answers cached while the executable is unchanged.
-/// Plugins get no secrets for this.
-pub async fn describe_all(found: Vec<Found>, cache_dir: &Path) -> Vec<Entry> {
+/// Plugins get no secrets for this, only their `optional_env` settings (a base URL, a model
+/// list), which can change what they offer; then the answer is asked for again with those.
+pub async fn describe_all(found: Vec<Found>, cache_dir: &Path, dotenv: &Path) -> Vec<Entry> {
     let mut out = vec![];
     for f in found {
         let cache_file = cache_dir.join(format!("{}.json", f.name));
@@ -224,30 +228,29 @@ pub async fn describe_all(found: Vec<Found>, cache_dir: &Path) -> Vec<Entry> {
         let cached = std::fs::read_to_string(&cache_file)
             .ok()
             .and_then(|t| serde_json::from_str::<Cached>(&t).ok())
-            .filter(|c| Some(&c.key) == key.as_ref());
+            .filter(|c| Some(&c.key) == key.as_ref())
+            .filter(|c| resolve_env(&c.description.optional_env, dotenv).0 == c.settings);
         let description = match cached {
             Some(c) => Ok(c.description),
-            None => {
-                let p = ProcessPlugin::new(&f.name, &f.exec, f.args.clone(), vec![]);
-                match p.describe().await {
-                    Ok(d) if d.protocol != PROTOCOL_VERSION => Err(format!(
-                        "speaks protocol {}, shotline speaks {PROTOCOL_VERSION}",
-                        d.protocol
-                    )),
-                    Ok(d) => {
-                        if let Some(key) = key {
-                            let c = Cached {
-                                key,
-                                description: d.clone(),
-                            };
-                            let _ = std::fs::create_dir_all(cache_dir);
-                            let _ = std::fs::write(&cache_file, serde_json::to_string(&c).unwrap());
-                        }
-                        Ok(d)
+            None => match describe_one(&f, dotenv).await {
+                Ok((d, _)) if d.protocol != PROTOCOL_VERSION => Err(format!(
+                    "speaks protocol {}, shotline speaks {PROTOCOL_VERSION}",
+                    d.protocol
+                )),
+                Ok((d, settings)) => {
+                    if let Some(key) = key {
+                        let c = Cached {
+                            key,
+                            description: d.clone(),
+                            settings,
+                        };
+                        let _ = std::fs::create_dir_all(cache_dir);
+                        let _ = std::fs::write(&cache_file, serde_json::to_string(&c).unwrap());
                     }
-                    Err(e) => Err(e.to_string()),
+                    Ok(d)
                 }
-            }
+                Err(e) => Err(e),
+            },
         };
         out.push(Entry {
             found: f,
@@ -255,6 +258,24 @@ pub async fn describe_all(found: Vec<Found>, cache_dir: &Path) -> Vec<Entry> {
         });
     }
     out
+}
+
+async fn describe_one(
+    f: &Found,
+    dotenv: &Path,
+) -> Result<(Description, Vec<(String, String)>), String> {
+    let ask = async |env| {
+        ProcessPlugin::new(&f.name, &f.exec, f.args.clone(), env)
+            .describe()
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let d = ask(vec![]).await?;
+    let (settings, _) = resolve_env(&d.optional_env, dotenv);
+    if settings.is_empty() {
+        return Ok((d, settings));
+    }
+    Ok((ask(settings.clone()).await?, settings))
 }
 
 /// KEY=VALUE lines; `#` comments and surrounding quotes are dropped.
@@ -302,7 +323,8 @@ pub fn resolve_env(declared: &[String], dotenv: &Path) -> (Vec<(String, String)>
 /// A plugin ready to do work, with only its declared variables passed in.
 pub fn open(entry: &Entry, dotenv: &Path) -> Result<ProcessPlugin, String> {
     let desc = entry.description.as_ref().map_err(|e| e.clone())?;
-    let (env, _) = resolve_env(&desc.env, dotenv);
+    let (mut env, _) = resolve_env(&desc.env, dotenv);
+    env.extend(resolve_env(&desc.optional_env, dotenv).0);
     Ok(ProcessPlugin::new(
         &entry.found.name,
         &entry.found.exec,

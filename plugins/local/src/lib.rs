@@ -250,6 +250,7 @@ fn work(req: &Request, video: &Path, dir: &Path) -> std::result::Result<PathBuf,
 impl Plugin for Local {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "local".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,

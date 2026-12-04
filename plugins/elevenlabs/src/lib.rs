@@ -386,6 +386,7 @@ fn not_found(job: &str) -> Error {
 impl Plugin for ElevenLabs {
     async fn describe(&self) -> Result<Description> {
         Ok(Description {
+            optional_env: vec![],
             name: "elevenlabs".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: PROTOCOL_VERSION,

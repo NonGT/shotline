@@ -48,6 +48,12 @@ found on PATH. `shotline plugin ls` shows what's there and `shotline plugin doct
 one without spending anything. `plugins/local` upscales and interpolates for free with ffmpeg (and
 RIFE if you have `rife-ncnn-vulkan`), for use in recipes.
 
+`plugins/openai` is a chat model for the built-in agent from any API in OpenAI's shape: OpenAI,
+or OpenRouter, Groq, a local Ollama and others with `OPENAI_BASE_URL`. OpenAI doesn't publish
+prices through its API, so list the models you want with theirs in USD per million tokens in and
+out, e.g. `OPENAI_MODELS=gpt-5.5-mini=0.25/2`. OpenRouter's list has prices already, and a
+server on localhost is free.
+
 Needs ffmpeg. API keys go in your environment or `~/.config/shotline/.env`, which the app's
 Preferences writes for you.
 

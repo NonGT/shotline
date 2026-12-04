@@ -752,6 +752,10 @@ call it makes, so it gets the price, and the person decides (the CLI prints the 
 it; the app shows the price with a button). The agent doesn't get `init` or `open_project`. It
 stops after 24 rounds in one go, or when told to.
 
+Chat models come from Venice, from `plugins/openai` (OpenAI's chat API, and anything with the same
+shape behind `OPENAI_BASE_URL`), and from Anthropic. Their shared OpenAI-style body and reply live
+in `shotline_plugin::chat`.
+
 ## UI
 
 A native egui/eframe app, opened with `shotline ui [dir]`. No webview: it should start instantly

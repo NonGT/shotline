@@ -33,6 +33,8 @@ struct Key {
     saved: String,
     typed: String,
     shown: bool,
+    /// Not a secret and not needed, like a base URL.
+    optional: bool,
 }
 
 impl Key {
@@ -266,8 +268,14 @@ impl Prefs {
                         vars.push(m.clone());
                     }
                 }
+                let optional: Vec<String> = p
+                    .description
+                    .as_ref()
+                    .map(|d| d.optional_env.clone())
+                    .unwrap_or_default();
                 let keys = vars
                     .into_iter()
+                    .chain(optional.iter().cloned())
                     .map(|var| {
                         let saved = file.iter().find(|(n, _)| *n == var).map(|(_, v)| v.clone());
                         let source = if std::env::var_os(&var).is_some() {
@@ -279,6 +287,7 @@ impl Prefs {
                         };
                         let saved = saved.unwrap_or_default();
                         Key {
+                            optional: optional.contains(&var),
                             var,
                             source,
                             typed: saved.clone(),
@@ -1289,14 +1298,19 @@ fn key_row(ui: &mut egui::Ui, k: &mut Key) {
                 .on_hover_text("it wins over .env; unset it there to keep one here instead");
             return;
         }
+        let hint = if k.optional {
+            "optional"
+        } else {
+            "paste the key"
+        };
         let field = ui.add(
             egui::TextEdit::singleline(&mut k.typed)
-                .password(!k.shown)
-                .hint_text(RichText::new("paste the key").color(theme::DUST))
+                .password(!k.shown && !k.optional)
+                .hint_text(RichText::new(hint).color(theme::DUST))
                 .desired_width(300.0),
         );
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &k.var));
-        if ui.button(if k.shown { "Hide" } else { "Show" }).clicked() {
+        if !k.optional && ui.button(if k.shown { "Hide" } else { "Show" }).clicked() {
             k.shown = !k.shown;
         }
         if ui
@@ -1314,6 +1328,7 @@ fn key_row(ui: &mut egui::Ui, k: &mut Key) {
             (Some(None), _) => ("taken out on OK", theme::PAPER),
             (None, Source::File) => ("in .env", theme::GRAPHITE),
             (None, Source::Environment) => ("from the environment", theme::GRAPHITE),
+            (None, Source::Missing) if k.optional => ("not set", theme::GRAPHITE),
             (None, Source::Missing) => ("not set", theme::FLAG),
         };
         ui.label(RichText::new(state).small().color(color));
