@@ -330,3 +330,35 @@ pub(crate) fn footer(
     )
     .inner
 }
+
+/// An on/off switch. `name` is what it reads as to a screen reader and in tests.
+pub(crate) fn switch(ui: &mut egui::Ui, on: &mut bool, name: &str) -> Response {
+    let (rect, mut r) = ui.allocate_exact_size(egui::vec2(34.0, 18.0), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let now = *on;
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, name));
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(r.id, now);
+        let lit = r.hovered();
+        let track = if now {
+            if lit {
+                theme::TUNGSTEN_LIT
+            } else {
+                theme::TUNGSTEN
+            }
+        } else if lit {
+            theme::HOVER
+        } else {
+            theme::EDGE
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, 9.0, track);
+        let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, t);
+        let knob = if now { theme::RACK } else { theme::GRAPHITE };
+        p.circle_filled(egui::pos2(x, rect.center().y), 6.5, knob);
+    }
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}

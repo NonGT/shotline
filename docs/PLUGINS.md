@@ -105,7 +105,9 @@ Model fields other than `id` and `op` are optional; leave out what doesn't apply
 - `params_schema`: JSON Schema (an object with `properties`) for the options the model takes in
   `params`. The app's Preferences shows a tick box for a boolean, a list for an `enum`, and a box
   to type in for anything else, using `title`, `description` and `default`. Leave out what shotline fills in
-  itself, and options that change the price, since the quote wouldn't know.
+  itself, and options that change the price, since the quote wouldn't know. Mark a boolean that
+  turns the provider's content filter on with `"x-safety": true`; the app shows it as the model's
+  safe mode switch, settable for every film in Preferences and for one film in Film settings.
 - `voice_schema`: for `audio.tts`, JSON Schema for the voice `settings` (an object with
   `properties`). The app shows a slider for a number with `minimum` and `maximum`, a list for an
   `enum`, a checkbox for a boolean and a text box for the rest, with `default` and `description`

@@ -323,7 +323,9 @@ impl Host for TestHost {
             params_schema: Some(serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "enable_safety_checker": {"type": "boolean", "default": true, "title": "Safety checker"},
+                    "enable_safety_checker": {
+                        "type": "boolean", "default": true, "title": "Safety checker", "x-safety": true
+                    },
                     "prompt_expansion_mode": {
                         "type": "string", "enum": ["disabled", "balanced", "quality"],
                         "default": "disabled", "title": "Prompt rewriting"
@@ -4714,11 +4716,20 @@ fn plugins_in_preferences() {
         h.run();
     };
 
-    // Options go into the film on OK, as one step to undo.
+    // Options go into the film on OK, as one step to undo; safe mode has its own page.
     options(&mut h);
     const H3: &str = "minimax/h3-max/reference-to-video";
-    let safety = format!("Safety checker for {H3}");
+    let safety = format!("Safe mode for {H3}");
+    assert!(
+        h.query_by_label(&format!("Safety checker for {H3}"))
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, "Safe mode").click();
+    h.run();
     h.get_by_role_and_label(Role::CheckBox, &safety).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Model options")
+        .click();
     h.run();
     h.get_by_role_and_label(Role::ComboBox, &format!("Prompt rewriting for {H3}"))
         .click();
@@ -4740,13 +4751,52 @@ fn plugins_in_preferences() {
 
     // Back to the default by hand.
     options(&mut h);
-    h.get_all_by_label("Use default").next().unwrap().click();
+    h.get_by_label("Use default").click();
     h.run();
-    h.get_all_by_label("Use default").next().unwrap().click();
+    h.get_by_role_and_label(Role::Button, "Safe mode").click();
+    h.run();
+    h.get_by_label("Use default").click();
     h.run();
     h.get_by_label("OK").click();
     h.run();
     assert!(cfg().params.is_empty());
+
+    // Off for every film in Preferences; a film still turns it back on for itself.
+    let home = tmp.path().join("home");
+    open(&mut h);
+    h.get_by_role_and_label(Role::Button, "Safe mode").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, &safety).click();
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    let user = UserConfig::load(&home).unwrap();
+    assert_eq!(
+        user.params["fal"][H3]["enable_safety_checker"].as_bool(),
+        Some(false)
+    );
+    let sent = |h: &mut Harness<Shell>| {
+        h.state()
+            .film()
+            .unwrap()
+            .project()
+            .config
+            .params_for("fal", H3, &toml::Table::new())
+            .get("enable_safety_checker")
+            .and_then(toml::Value::as_bool)
+    };
+    assert_eq!(sent(&mut h), Some(false));
+    options(&mut h);
+    h.get_by_role_and_label(Role::Button, "Safe mode").click();
+    h.run();
+    h.get_by_label("as every film");
+    h.get_by_role_and_label(Role::CheckBox, &safety).click();
+    h.run();
+    h.get_by_label("Use every film's");
+    h.get_by_label("OK").click();
+    h.run();
+    assert_eq!(sent(&mut h), Some(true));
+    UserConfig::set_param(&home, "fal", H3, "enable_safety_checker", None).unwrap();
 
     // The copy further along PATH, kept on OK.
     open(&mut h);
@@ -7325,4 +7375,50 @@ fn assets_look() {
     h.get_by_label_contains("Delete thrown out").click();
     h.run();
     snap(&mut h, "assets-delete");
+}
+
+/// Safe mode in Preferences and in Film settings, to target/shots/safe*.png.
+#[test]
+#[ignore]
+fn safe_mode_look() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = film(tmp.path());
+    let home = tmp.path().join("home");
+    const H3: &str = "minimax/h3-max/reference-to-video";
+    UserConfig::set_param(
+        &home,
+        "fal",
+        H3,
+        "enable_safety_checker",
+        Some(false.into()),
+    )
+    .unwrap();
+    let shell = Shell::new(Some(p.clone()), home, tmp.path())
+        .with_plugins(vec![], Some(Arc::new(TestHost)))
+        .with_git(None)
+        .testing();
+    let mut h = Harness::builder()
+        .with_max_steps(64)
+        .with_size(egui::vec2(1280.0, 900.0))
+        .build_ui_state(|ui, s: &mut Shell| s.show(ui), shell);
+    h.run_steps(4);
+    h.state_mut().command(MenuCommand::Preferences);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Safe mode").click();
+    wait(&mut h, 0.3);
+    h.run_steps(4);
+    snap_shell(&mut h, "safe-prefs");
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.state_mut().command(MenuCommand::FilmSettings);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Safe mode").click();
+    wait(&mut h, 0.3);
+    h.run_steps(4);
+    snap_shell(&mut h, "safe-film");
+    h.get_by_role_and_label(Role::CheckBox, &format!("Safe mode for {H3}"))
+        .click();
+    wait(&mut h, 0.3);
+    h.run_steps(4);
+    snap_shell(&mut h, "safe-film-set");
 }

@@ -51,5 +51,6 @@ pub const SLATE: &str = "\u{E8C2}";
 pub const CONTINUES: &str = "\u{E020}";
 pub const FAILED: &str = "\u{E4E2}";
 pub const NO_PROMPT: &str = "\u{EBC6}";
+pub const SHIELD: &str = "\u{E40C}";
 pub const UP: &str = "\u{E08E}";
 pub const DOWN: &str = "\u{E03E}";

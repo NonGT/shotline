@@ -162,7 +162,8 @@ fn image_options() -> Value {
         "properties": {
             "safe_mode": {
                 "type": "boolean", "default": true, "title": "Safe mode",
-                "description": "blurs images Venice takes for adult content"
+                "description": "blurs images Venice takes for adult content",
+                "x-safety": true
             },
             "hide_watermark": {
                 "type": "boolean", "default": false, "title": "Hide watermark",

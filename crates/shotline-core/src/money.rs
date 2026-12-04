@@ -15,6 +15,9 @@ pub struct UserConfig {
     pub money: Money,
     pub budget: UserBudget,
     pub rates: BTreeMap<String, String>,
+    /// Every film's model options, by plugin then model; a film's own win over them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: crate::project::Params,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -61,6 +64,26 @@ impl UserConfig {
         if b.is_empty() {
             t.remove("budget");
         }
+        fsx::write_toml(&path, &t)
+    }
+
+    /// Sets one of a model's options for every film, or with None takes it out, leaving the
+    /// rest of config.toml as it was.
+    pub fn set_param(
+        user_dir: &Path,
+        plugin: &str,
+        model: &str,
+        key: &str,
+        value: Option<toml::Value>,
+    ) -> Result<()> {
+        let path = user_dir.join("config.toml");
+        let mut t: toml::Table = if path.exists() {
+            fsx::read_toml(&path)?
+        } else {
+            fsx::mkdir(user_dir)?;
+            toml::Table::new()
+        };
+        crate::project::put_param(&mut t, plugin, model, key, value);
         fsx::write_toml(&path, &t)
     }
 }

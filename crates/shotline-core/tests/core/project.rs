@@ -559,6 +559,41 @@ fn a_model_s_options_for_the_whole_film() {
             .is_empty()
     );
 
+    // Every film's come from config.toml, under the film's own.
+    let home = dir.path().join("home");
+    shotline_core::UserConfig::set_param(
+        &home,
+        "fal",
+        H3,
+        "enable_safety_checker",
+        Some(true.into()),
+    )
+    .unwrap();
+    shotline_core::UserConfig::set_param(&home, "venice", H3, "safe_mode", Some(false.into()))
+        .unwrap();
+    let mut p = p.with_user(&home);
+    let t = p.config.params_for("fal", H3, &toml::Table::new());
+    assert_eq!(
+        t["enable_safety_checker"].as_bool(),
+        Some(false),
+        "the film's wins"
+    );
+    let t = p.config.params_for("venice", H3, &toml::Table::new());
+    assert_eq!(t["safe_mode"].as_bool(), Some(false));
+    p.reread().unwrap();
+    assert!(
+        !p.config.defaults.is_empty(),
+        "kept when shotline.toml is read again"
+    );
+    shotline_core::UserConfig::set_param(&home, "venice", H3, "safe_mode", None).unwrap();
+    shotline_core::UserConfig::set_param(&home, "fal", H3, "enable_safety_checker", None).unwrap();
+    assert!(
+        shotline_core::UserConfig::load(&home)
+            .unwrap()
+            .params
+            .is_empty()
+    );
+
     // Taken out, no empty tables stay behind.
     p.set_param("fal", H3, "enable_safety_checker", None)
         .unwrap();
