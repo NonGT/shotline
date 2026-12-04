@@ -24,10 +24,13 @@ pub enum Op {
     AudioSfx,
     AudioTranscribe,
     TextGenerate,
+    /// One round of a conversation that can call tools: `messages` and `tools` in, the
+    /// model's next message out.
+    TextChat,
     Custom(String),
 }
 
-const STANDARD_OPS: [(Op, &str); 11] = [
+const STANDARD_OPS: [(Op, &str); 12] = [
     (Op::ImageGenerate, "image.generate"),
     (Op::ImageEdit, "image.edit"),
     (Op::VideoGenerate, "video.generate"),
@@ -39,6 +42,7 @@ const STANDARD_OPS: [(Op, &str); 11] = [
     (Op::AudioSfx, "audio.sfx"),
     (Op::AudioTranscribe, "audio.transcribe"),
     (Op::TextGenerate, "text.generate"),
+    (Op::TextChat, "text.chat"),
 ];
 
 impl Op {
@@ -152,6 +156,9 @@ pub struct ModelInfo {
     /// JSON Schema for `params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params_schema: Option<serde_json::Value>,
+    /// text.chat: it can call tools.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tools: bool,
     /// JSON Schema for a voice's `settings`, for audio.tts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_schema: Option<serde_json::Value>,
@@ -237,6 +244,73 @@ pub struct Request {
     /// Passed through from the shot or command line untouched.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub params: serde_json::Map<String, serde_json::Value>,
+    /// text.chat: the conversation so far, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<Message>,
+    /// text.chat: what the model may call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    /// A tool's answer, to the call `tool_call_id` names.
+    Tool,
+}
+
+/// One message of a text.chat conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    #[serde(default)]
+    pub content: String,
+    /// What the assistant asked to run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl Message {
+    pub fn new(role: Role, content: impl Into<String>) -> Message {
+        Message {
+            role,
+            content: content.into(),
+            tool_calls: vec![],
+            tool_call_id: None,
+        }
+    }
+
+    /// A tool's answer to `call`.
+    pub fn tool(call: &str, content: impl Into<String>) -> Message {
+        Message {
+            tool_call_id: Some(call.into()),
+            ..Message::new(Role::Tool, content)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// The provider's id for the call, sent back with the answer.
+    pub id: String,
+    pub name: String,
+    /// An object, by the tool's `parameters`.
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
+/// A tool the model can call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments, an object.
+    pub parameters: serde_json::Value,
 }
 
 /// A price. `unit` is a currency code or the provider's own credit name.
