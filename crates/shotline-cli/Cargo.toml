@@ -26,8 +26,8 @@ shotline-plugin = { version = "0.1.0", path = "../shotline-plugin" }
 tokio = { version = "1.54.1", features = ["io-std", "io-util", "macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.1.8"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+shotline-tools = { path = "../shotline-tools" }
 rmcp = { version = "3.8.0", features = ["server", "transport-io", "macros"] }
-schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]

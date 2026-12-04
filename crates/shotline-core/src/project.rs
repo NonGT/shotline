@@ -102,7 +102,8 @@ impl Task {
     pub fn op(self) -> shotline_protocol::Op {
         use shotline_protocol::Op;
         match self {
-            Task::Translate | Task::Draft | Task::Assistant => Op::TextGenerate,
+            Task::Translate | Task::Draft => Op::TextGenerate,
+            Task::Assistant => Op::TextChat,
             Task::Voice => Op::AudioTts,
             Task::Image => Op::ImageGenerate,
             Task::Video => Op::VideoGenerate,

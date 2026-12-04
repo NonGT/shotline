@@ -17,9 +17,9 @@ shotline itself doesn't know any AI service. Everything that generates or proces
 plugin: video models, TTS, lip sync, upscalers, image generators, or someone's own tool. fal ships
 built in, the rest are separate programs.
 
-Everything is files in a project folder. No database, no server, no accounts. I don't want to
-build a chat agent either. The CLI, an MCP server and the UI expose the same operations and
-whatever MCP client you use plays co-director.
+Everything is files in a project folder. No database, no server, no accounts. The CLI, an MCP
+server and the UI expose the same operations. Whatever MCP client you use can play co-director,
+or the agent built in, which talks to a chat model through a plugin like any other job.
 
 ## Project folder
 
@@ -192,7 +192,7 @@ model = "minimax/h3-max/reference-to-video"
 [translate]                    # putting what's typed into English; [text] when not set
 [tts]                          # a voice on this plugin that names no model, and new voices
 [lipsync]                      # the lip-synced recipe; wavespeed sync/lipsync-3 when not set
-[assistant]                    # kept for an assistant in the app; nothing uses it yet
+[assistant]                    # the agent's chat model (text.chat, with tools)
 ```
 
 Each table has `plugin` and `model`.
@@ -737,6 +737,20 @@ directory; `init` and `open_project` switch to another. Relative paths are from 
 `agent/CO_DIRECTOR.md` is sent as the server's instructions: the workflow (story, style, elements
 and anchors, voices, shot breakdown, prompt check, quote, take, pick, render) and the rule that
 agreeing to one take isn't agreeing to the next.
+
+The tools are defined once, in the shotline-tools crate: name, description, argument schema and
+the command each call turns into. The MCP server and the built-in agent both use it.
+
+### The built-in agent
+
+`shotline agent "<ask>"` (and the app's agent panel) runs the same loop: CO_DIRECTOR.md as the
+system prompt, the tools, and a `text.chat` model from `[assistant]` (or `--plugin`/`--model`).
+Each round is a job, so it's in the ledger and under the budgets, but it doesn't ask first: a
+round costs a fraction of a cent. Tools run the shotline binary in the film, as for MCP. A tool
+that spends never spends from the agent: `confirm` is taken out of what the model sees and of any
+call it makes, so it gets the price, and the person decides (the CLI prints the command to spend
+it; the app shows the price with a button). The agent doesn't get `init` or `open_project`. It
+stops after 24 rounds in one go, or when told to.
 
 ## UI
 

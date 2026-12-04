@@ -1471,7 +1471,7 @@ fn task_about(t: Task) -> &'static str {
         Task::Image => "anchors, a shot's pictures and storyboard frames",
         Task::Video => "a shot's takes, unless the shot picks its own model",
         Task::LipSync => "the lip-synced recipe, after the video is made",
-        Task::Assistant => "for an assistant in the app; not built yet, so nothing uses it",
+        Task::Assistant => "the agent's chat model; it needs one that can call tools",
     }
 }
 
